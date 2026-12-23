@@ -14,10 +14,21 @@ gpu cancelar 12                                tira da fila quem ainda espera
 ```
 
 `gpu run` aceita `--prioridade`, `--frente`, `--tipo` (duração sai do histórico), `--vram MB` (padrão 5000 livres para começar;
-0 não confere) e `--voicestudio` (o comando usa o Voice Studio). No Git Bash, use `gpu.cmd`.
+0 não confere) e `--voicestudio` (o comando usa o Voice Studio).
 
 Entram na fila sozinhos: `narrar.cmd`, `narrar_ps2.cmd`, `ps2 vozes`, `ps2 h3`, `gerar_voz_v2.py` e os scripts que copiam a
 função `gerar` dele, `refazer_frases.py`. Para mudar a prioridade deles: `$env:GPU_PRIORIDADE = "alta"` antes de rodar.
+
+## O Claude usa sozinho
+
+- A seção "GPU" de `~/.claude/CLAUDE.md`, lida por toda sessão, manda passar pela fila.
+- `trava.py` é um hook PreToolUse (Bash e PowerShell, em `~/.claude/settings.json`): se o comando carrega modelo na placa por
+  fora da fila, nega e responde com o comando certo e o estado da fila. Lê também o script chamado e os módulos que ele importa.
+- Alarme falso: `SEM_GPU=1 comando` (PowerShell: `$env:SEM_GPU=1; comando`).
+- Não enxerga GPU usada por dentro de `npm run` ou de um programa que chama outro. Nesses, ponha `vez` no script.
+
+Instalar noutra máquina: `gpu` e `gpu.cmd` numa pasta do PATH, o hook, a seção do CLAUDE.md e
+`claude mcp add -s user fila-gpu -- gpu.cmd mcp`.
 
 ## Quem passa primeiro
 

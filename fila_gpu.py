@@ -559,10 +559,18 @@ def ajusta(id_, acao, prioridade=None):
         return f"#{id_} {t['nome']}: saiu da fila"
 
 
+def _programa(nome):
+    if nome in ("bash", "sh"):  # fora do Git Bash, "bash" é o do WSL
+        git = Path(os.environ.get("ProgramFiles", r"C:\Program Files"), "Git", "bin", "bash.exe")
+        if git.exists():
+            return str(git)
+    return shutil.which(nome) or nome
+
+
 def roda(comando, **opcoes):
     """Espera a vez, roda o comando e devolve o código de saída."""
     with vez(cede=False, **opcoes) as v:
-        p = subprocess.Popen([shutil.which(comando[0]) or comando[0], *comando[1:]])
+        p = subprocess.Popen([_programa(comando[0]), *comando[1:]])
         if v.id is not None:  # o dono passa a ser o comando: se este processo for morto, a vez continua com quem usa a placa
             nasceu = criado(p.pid)
             if nasceu:
@@ -582,7 +590,7 @@ def roda(comando, **opcoes):
 
 INSTRUCOES = """Fila única da placa de vídeo desta máquina (RTX 2060, 12 GB), compartilhada por todas as sessões do Claude.
 Antes de qualquer trabalho pesado na GPU (voz, vídeo, imagem, treino, Whisper na GPU, modelo local), veja gpu_status e diga ao usuário quem está rodando e quanto falta. Dois trabalhos juntos na placa ficam cerca de 10 vezes mais lentos.
-Para rodar: gpu.cmd run --nome "..." --min <estimativa> [--prioridade baixa|normal|alta|urgente] [--frente] [--vram <MB>] -- <comando>, em segundo plano. Ele entra na fila, espera a vez e começa sozinho; não espere em laço.
+Para rodar: gpu run --nome "..." --min <estimativa> [--prioridade baixa|normal|alta|urgente] [--frente] [--vram <MB>] -- <programa> <argumentos>, em segundo plano. Ele entra na fila, espera a vez e começa sozinho; não espere em laço e não peça autorização para usar a fila.
 narrar.cmd, narrar_ps2.cmd, ps2 vozes, ps2 h3 e gerar_voz_v2.py já entram na fila sozinhos: não os ponha dentro de gpu run. Para dar prioridade a eles, defina GPU_PRIORIDADE.
 --frente: próximo da fila, sem interromper quem roda. urgente: também toma a vez no próximo intervalo de quem aceita ceder.
 Só mude, fure ou cancele trabalho de outra sessão se o usuário pedir."""
