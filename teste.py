@@ -1,0 +1,225 @@
+"""Testes da fila com trabalhos de mentira: não usam a placa nem falam com o Voice Studio."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+os.environ["FILA_GPU_VOICESTUDIO"] = "nenhum"
+os.environ["FILA_GPU_PAUSA"] = "0.1"
+os.environ.pop("FILA_GPU_VEZ", None)
+os.environ.pop("GPU_PRIORIDADE", None)
+import fila_gpu as f
+
+AQUI = Path(__file__).resolve().parent
+AGORA = 1_000_000.0
+
+
+def t(id_, **k):
+    return dict(dict(id=id_, nome=f"t{id_}", tipo=None, estado="esperando", prioridade=1, unidades=1, feitas=0, minutos=10,
+                     custo=90, cede=1, frente=0, cedidas=0, parou=0, gasto=0, chegou=AGORA + id_, espera_desde=AGORA,
+                     unidade=AGORA, trecho=AGORA), **k)
+
+
+def ids(fila, hist={}, agora=AGORA):
+    return [x["id"] for x in f.ordem(fila, hist, agora)]
+
+
+class Escalonador(unittest.TestCase):
+    def test_mais_curto_primeiro_e_sem_estimativa_por_ultimo(self):
+        self.assertEqual(ids([t(1, minutos=None), t(2, minutos=20), t(3, minutos=5)]), [3, 2, 1])
+
+    def test_prioridade_vence_duracao_e_frente_vence_tudo(self):
+        self.assertEqual(ids([t(1, minutos=1), t(2, prioridade=2, minutos=60), t(3, prioridade=0, frente=5.0)]), [3, 2, 1])
+
+    def test_espera_longa_sobe_mas_nao_passa_de_urgente(self):
+        velho = t(1, minutos=90, espera_desde=AGORA - 31 * 60)
+        self.assertEqual(ids([velho, t(2, minutos=1)]), [1, 2])
+        velho["espera_desde"] -= 10 * 3600
+        self.assertEqual(ids([velho, t(2, prioridade=3, minutos=99)]), [2, 1])
+
+    def test_estimativa_usa_medido_depois_historico_depois_informado(self):
+        self.assertEqual(f.ritmo(t(1, tipo="x", unidades=2, minutos=2), {}), 60)
+        self.assertEqual(f.ritmo(t(1, tipo="x", unidades=2, minutos=2), {"x": 7}), 7)
+        self.assertEqual(f.ritmo(t(1, tipo="x", feitas=2, gasto=30), {"x": 7}), 15)
+
+    def test_cede_para_o_que_termina_antes_contando_a_recarga(self):
+        longo = t(1, estado="rodando", unidades=10, minutos=60)
+        self.assertTrue(f.deve_ceder(longo, t(2, minutos=5), {}, AGORA))
+        quase = t(1, estado="rodando", unidades=10, minutos=6)
+        self.assertFalse(f.deve_ceder(quase, t(2, minutos=5), {}, AGORA))  # 5 min + 1,5 de recarga > 6
+        self.assertFalse(f.deve_ceder(dict(longo, cede=0), t(2, minutos=5), {}, AGORA))
+        self.assertFalse(f.deve_ceder(dict(longo, cedidas=f.MAX_CEDIDAS), t(2, minutos=5), {}, AGORA))
+
+    def test_cede_para_mais_importante_salvo_se_quase_no_fim(self):
+        longo = t(1, estado="rodando", unidades=10, minutos=60, cedidas=9)
+        self.assertTrue(f.deve_ceder(longo, t(2, prioridade=3, minutos=500), {}, AGORA))
+        self.assertFalse(f.deve_ceder(longo, t(2, prioridade=0, minutos=1), {}, AGORA))
+        fim = t(1, estado="rodando", unidades=10, feitas=9, gasto=540)
+        self.assertFalse(f.deve_ceder(fim, t(2, prioridade=3), {}, AGORA))
+
+    def test_quem_cede_fica_atras_do_escolhido(self):
+        longo = t(1, estado="rodando", unidades=10, minutos=60)
+        curto = t(2, minutos=5)
+        p = f.previsao(longo, [curto], {}, AGORA)
+        self.assertEqual([(x["id"], round(c), round(e)) for x, c, e in p], [(2, 360, 660), (1, 660, 4350)])
+
+    def test_previsao_soma_na_ordem_e_para_no_desconhecido(self):
+        roda = t(1, estado="rodando", minutos=10, unidade=AGORA - 240)
+        fila = f.ordem([t(2, minutos=20), t(3, minutos=8), t(4, minutos=None), t(5, prioridade=0)], {}, AGORA)
+        p = [(x["id"], c, e) for x, c, e in f.previsao(roda, fila, {}, AGORA)]
+        self.assertEqual(p, [(3, 360, 840), (2, 840, 2040), (4, 2040, None), (5, None, None)])
+
+
+class ComProcessos(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.pasta = Path(self.tmp.name)
+        self.diario = self.pasta / "diario.txt"
+        os.environ["FILA_GPU_DB"] = str(self.pasta / "fila.db")
+        self.addCleanup(os.environ.pop, "FILA_GPU_DB", None)
+        self.vivos = []
+        self.addCleanup(lambda: [p.kill() or p.wait() for p in self.vivos if p.poll() is None])
+
+    def solta(self, corpo):
+        arq = self.pasta / f"p{len(self.vivos)}.py"
+        arq.write_text(f"import sys, time, os\nsys.path.insert(0, r'{AQUI}')\nfrom fila_gpu import vez, main\n"
+                       f"def nota(x):\n    with open(r'{self.diario}', 'a') as d: d.write(x + '\\n')\n" + corpo, encoding="utf-8")
+        p = subprocess.Popen([sys.executable, str(arq)], stderr=subprocess.PIPE)
+        self.vivos.append(p)
+        return p
+
+    def ate(self, cond, seg=20):
+        fim = time.time() + seg
+        while time.time() < fim:
+            if cond():
+                return
+            time.sleep(0.05)
+        self.fail("tempo esgotado: " + f.texto(f.status()))
+
+    def linhas(self):
+        return self.diario.read_text().split() if self.diario.exists() else []
+
+    def fecha(self):
+        for p in self.vivos:
+            self.assertEqual(p.wait(30), 0, p.stderr.read().decode(errors="replace"))
+        for p in self.vivos:
+            p.stderr.close()
+
+    def test_um_por_vez_com_muitos_ao_mesmo_tempo(self):
+        for n in range(8):
+            self.solta(f"with vez('p{n}', minutos=1):\n    nota('entra')\n    time.sleep(0.15)\n    nota('sai')\n")
+        self.fecha()
+        self.assertEqual(self.linhas(), ["entra", "sai"] * 8)
+
+    def test_curto_passa_na_frente_do_que_esta_rodando(self):
+        longo = ("with vez('longo', unidades=20, minutos=60) as v:\n"
+                 "    for i in range(20):\n"
+                 "        if v.ceder(lambda: nota('solta')): nota('volta')\n"
+                 "        if i == 0: nota('longo')\n"
+                 "        time.sleep(0.2)\n"
+                 "    nota('fim-longo')\n")
+        self.solta(longo)
+        self.ate(lambda: self.linhas() == ["longo"])
+        self.solta("with vez('curto', minutos=1):\n    nota('curto')\n")
+        self.fecha()
+        self.assertEqual(self.linhas(), ["longo", "solta", "curto", "volta", "fim-longo"])
+
+    def test_frente_prioridade_e_cancelar(self):
+        dono = self.solta("with vez('dono', minutos=9, cede=False):\n    nota('dono')\n    time.sleep(3)\n")
+        self.ate(lambda: self.linhas() == ["dono"])
+        for n, m in (("a", 1), ("b", 2), ("c", 3), ("d", 4)):
+            self.solta(f"from fila_gpu import Cancelado\ntry:\n    with vez('{n}', minutos={m}): nota('{n}')\n"
+                       f"except Cancelado: nota('fora-{n}')\n")
+        self.ate(lambda: len(f.status()["fila"]) == 4)
+        num = {x["nome"]: x["id"] for x in f.status()["fila"]}
+        f.ajusta(num["c"], "prioridade", "alta")
+        f.ajusta(num["d"], "frente")
+        f.ajusta(num["a"], "cancelar")
+        self.assertEqual([x["nome"] for x in f.status()["fila"]], ["d", "c", "b"])
+        with self.assertRaises(ValueError):
+            f.ajusta(f.status()["rodando"]["id"], "cancelar")
+        dono.wait()
+        self.fecha()
+        self.assertEqual([x for x in self.linhas() if x != "fora-a"], ["dono", "d", "c", "b"])
+        self.assertIn("fora-a", self.linhas())
+
+    def test_parado_com_modelo_carregado_nao_conta_tempo_e_aceita_mais(self):
+        with f.vez("morno", tipo="m", unidades=2) as v:
+            v.progresso(2)
+            with f._tx() as con:
+                f._muda(con, v.id, gasto=10, trecho=time.time() - 500)
+            self.assertFalse(v.alguem_espera())
+            v.acrescenta(3)
+            self.assertLess(f.status()["rodando"]["rodando_ha_s"], 13)
+            v.progresso(3)
+            with f._tx() as con:
+                f._muda(con, v.id, trecho=time.time() - 500)
+        self.assertLess(f.status()["ultimos"][0]["durou_s"], 13)
+
+    def test_quem_morre_libera_a_vez(self):
+        p = self.solta("with vez('morre'):\n    nota('morre')\n    time.sleep(60)\n")
+        self.ate(lambda: self.linhas() == ["morre"])
+        p.kill()
+        p.wait()
+        p.stderr.close()
+        self.vivos.remove(p)
+        self.solta("with vez('b'): nota('b')\n")
+        self.fecha()
+        self.assertEqual(self.linhas(), ["morre", "b"])
+        self.assertIn("morto", [x["estado"] for x in f.status()["ultimos"]])
+
+    def test_filho_usa_a_vez_do_pai_e_historico_aprende(self):
+        self.solta("import subprocess\nwith vez('pai', tipo='x', unidades=2) as v:\n"
+                   f"    subprocess.run([sys.executable, r'{AQUI / 'fila_gpu.py'}', 'run', '--nome', 'filho', '--', sys.executable, '-c', 'pass'], check=True, timeout=15)\n"
+                   "    v.progresso(); v.progresso(); nota('ok')\nassert 'FILA_GPU_VEZ' not in os.environ\n")
+        self.fecha()
+        s = f.status()
+        self.assertEqual([x["nome"] for x in s["ultimos"]], ["pai"])
+        with f._tx() as con:
+            self.assertGreater(f._le(con, time.time())[2]["x"], 0)
+
+    def test_run_devolve_o_codigo_e_segura_a_vez_se_o_gpu_run_for_morto(self):
+        cmd = [sys.executable, str(AQUI / "fila_gpu.py"), "run", "--nome", "x", "--vram", "0", "--", sys.executable, "-c"]
+        self.assertEqual(subprocess.run(cmd + ["raise SystemExit(7)"]).returncode, 7)
+        self.assertEqual(f.status()["ultimos"][0]["estado"], "erro")
+        p = subprocess.Popen(cmd + ["import time; time.sleep(3)"])
+        self.ate(lambda: (f.status()["rodando"] or {}).get("pid") not in (None, p.pid))
+        p.kill()
+        p.wait()
+        self.assertEqual(f.status()["rodando"]["nome"], "x")
+        self.ate(lambda: f.status()["rodando"] is None)
+
+    def test_falta_de_memoria_segura_e_mostra_o_motivo(self):
+        self.solta("with vez('grande', vram=10**7): nota('nunca')\n")
+        self.ate(lambda: f.status()["fila"] and f.status()["fila"][0]["motivo"])
+        self.assertIn("precisa de", f.texto(f.status()))
+        f.ajusta(f.status()["fila"][0]["id"], "cancelar")
+        self.assertNotEqual(self.vivos[0].wait(15), 0)
+        self.vivos.pop().stderr.close()
+        self.assertEqual(self.linhas(), [])
+
+    def test_mcp(self):
+        pedidos = [dict(jsonrpc="2.0", id=1, method="initialize", params={"protocolVersion": "2025-06-18"}),
+                   dict(jsonrpc="2.0", method="notifications/initialized"),
+                   dict(jsonrpc="2.0", id=2, method="tools/list"),
+                   dict(jsonrpc="2.0", id=3, method="tools/call", params={"name": "gpu_status"}),
+                   dict(jsonrpc="2.0", id=4, method="tools/call", params={"name": "gpu_frente", "arguments": {"id": 99}}),
+                   dict(jsonrpc="2.0", id=5, method="nada")]
+        r = subprocess.run([sys.executable, str(AQUI / "fila_gpu.py"), "mcp"], input="\n".join(map(json.dumps, pedidos)),
+                           capture_output=True, text=True, encoding="utf-8", timeout=30)
+        s = {x["id"]: x for x in map(json.loads, r.stdout.splitlines())}
+        self.assertEqual(sorted(s), [1, 2, 3, 4, 5])
+        self.assertIn("gpu.cmd run", s[1]["result"]["instructions"])
+        self.assertEqual(len(s[2]["result"]["tools"]), 4)
+        self.assertIn("Fila vazia", s[3]["result"]["content"][0]["text"])
+        self.assertTrue(s[4]["result"]["isError"])
+        self.assertIn("error", s[5])
+
+
+if __name__ == "__main__":
+    unittest.main()
