@@ -11,6 +11,8 @@ gpu run --nome "Treino X" --min 40 -- comando  entra na fila, espera e roda
 gpu frente 12                                  o trabalho 12 vira o próximo, sem interromper o atual
 gpu prioridade 12 urgente                      baixa, normal, alta ou urgente
 gpu cancelar 12                                tira da fila quem ainda espera
+gpu jogo                                       libera a placa para jogar
+gpu volta                                      acabou o jogo: tudo continua de onde parou
 ```
 
 `gpu run` aceita `--prioridade`, `--frente`, `--tipo` (duração sai do histórico), `--vram MB` (padrão 5000 livres para começar;
@@ -18,6 +20,19 @@ gpu cancelar 12                                tira da fila quem ainda espera
 
 Entram na fila sozinhos: `narrar.cmd`, `narrar_ps2.cmd`, `ps2 vozes`, `ps2 h3`, `gerar_voz_v2.py` e os scripts que copiam a
 função `gerar` dele, `refazer_frases.py`. Para mudar a prioridade deles: `$env:GPU_PRIORIDADE = "alta"` antes de rodar.
+
+## Modo jogo
+
+`gpu jogo` faz três coisas até o `gpu volta`:
+
+- ninguém da fila começa; quem chega continua entrando nela e espera;
+- quem está rodando e sabe dar a vez termina a parte atual e solta a memória, em no máximo 45 s; os demais são congelados na
+  hora, sem perder nada;
+- programa de modelo fora da fila (python, llama-server, ollama, koboldcpp) com mais de 1 GB na placa também é congelado,
+  inclusive se aparecer depois: uma vigia confere a cada 5 s. O jogo, o navegador e o resto do Windows nunca são tocados.
+
+Congelado não gasta processamento, mas a memória dele continua reservada na placa e na RAM.
+O modo não desliga sozinho, nem reiniciando o computador.
 
 ## O Claude usa sozinho
 

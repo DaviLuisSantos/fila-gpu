@@ -1,6 +1,6 @@
 """Fila da placa de vídeo: um trabalho por vez, visível para qualquer sessão ou script da máquina.
 
-Linha de comando:  gpu status | run | frente | prioridade | cancelar   (gpu --help)
+Linha de comando:  gpu status | run | frente | prioridade | cancelar | jogo | volta   (gpu --help)
 Python:            with vez("Vozes ep 3", tipo="omnivoice", unidades=8, minutos=6) as v:
                        for fala in falas:
                            v.ceder(liberar)   # entre unidades: dá a vez se algo mais urgente ou bem mais curto espera
@@ -13,6 +13,7 @@ import contextlib
 import ctypes
 import json
 import os
+import re
 import shutil
 import sqlite3
 import statistics
@@ -30,6 +31,10 @@ MAX_CEDIDAS = 3            # quantas vezes um trabalho cede para outro do mesmo 
 SUMIU = 60                 # segundos sem sinal de quem espera até deixar de contar na fila
 VAR = "FILA_GPU_VEZ"       # herdada pelos processos filhos: quem já está dentro da vez não entra na fila de novo
 VOICESTUDIO = os.environ.get("FILA_GPU_VOICESTUDIO", "http://127.0.0.1:3900")
+GRACA = float(os.environ.get("FILA_GPU_GRACA", 45))  # modo jogo: segundos para quem sabe ceder soltar a placa antes de ser congelado
+# de quem está fora da fila, o modo jogo só congela programa de modelo: nunca o jogo, o navegador ou o Windows
+DE_MODELO = re.compile(r"^(python[\d.]*w?|llama-.*|ollama.*|koboldcpp.*)\.exe$", re.I)
+NO_JOGO = "modo jogo ligado; gpu volta devolve a placa"
 SEM_JANELA = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -44,11 +49,11 @@ def _banco():
 
 
 @contextlib.contextmanager
-def _tx():
+def _tx(espera=30):
     """Transação de escrita: só um processo por vez decide quem entra."""
     arq = _banco()
     arq.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(arq, timeout=30, isolation_level=None)
+    con = sqlite3.connect(arq, timeout=espera, isolation_level=None)
     con.row_factory = sqlite3.Row
     try:
         con.execute("BEGIN IMMEDIATE")
@@ -58,6 +63,8 @@ def _tx():
             pid INTEGER, criado INTEGER, sessao TEXT, pasta TEXT, motivo TEXT,
             frente REAL DEFAULT 0, cedidas INTEGER DEFAULT 0, parou INTEGER DEFAULT 0, gasto REAL DEFAULT 0,
             chegou REAL, espera_desde REAL, visto REAL, comecou REAL, trecho REAL, unidade REAL, terminou REAL)""")
+        con.execute("CREATE TABLE IF NOT EXISTS jogo (desde REAL)")
+        con.execute("CREATE TABLE IF NOT EXISTS congelados (pid INTEGER, criado INTEGER, nome TEXT, desde REAL, parado INTEGER DEFAULT 0)")
         yield con
         con.execute("COMMIT")
     except BaseException:
@@ -70,6 +77,12 @@ def _tx():
 
 def _muda(con, id_, **campos):
     con.execute(f"UPDATE trabalhos SET {', '.join(c + '=?' for c in campos)} WHERE id=?", (*campos.values(), id_))
+
+
+def _jogo(con):
+    """Desde quando o modo jogo está ligado, ou None."""
+    r = con.execute("SELECT desde FROM jogo").fetchone()
+    return r and r[0]
 
 
 def _le(con, agora):
@@ -207,6 +220,26 @@ def _processos():
     return saida
 
 
+def _familia(raiz):
+    """O processo e os descendentes. Filho mais velho que o pai é PID reaproveitado e não conta."""
+    procs, dentro, novos = _processos(), {raiz}, {raiz}
+    while novos:
+        novos = {p for p, (pai, _) in procs.items() if pai in novos and p not in dentro and (criado(p) or 0) >= (criado(pai) or 0)}
+        dentro |= novos
+    return dentro
+
+
+def _suspende(pid, sim=True):
+    """Para o processo onde está, sem perder nada, ou solta de novo."""
+    k, nt = _k32(), ctypes.WinDLL("ntdll")
+    h = k.OpenProcess(0x0800, False, pid)  # SUSPEND_RESUME
+    if h:
+        f = nt.NtSuspendProcess if sim else nt.NtResumeProcess
+        f.argtypes = [wintypes.HANDLE]
+        f(h)
+        k.CloseHandle(h)
+
+
 def _caminho(pid):
     k = _k32()
     h = k.OpenProcess(0x1000, False, pid)
@@ -256,12 +289,7 @@ def _vram_por_processo():
 def de_fora(raiz=None, minimo=1000):
     """[(nome, pid, MB)] de quem usa a placa sem ser o trabalho da vez. O dwm (janelas do Windows) não conta."""
     try:
-        procs, dentro = _processos(), {raiz} if raiz else set()
-        cresceu = bool(raiz)
-        while cresceu:
-            novos = {p for p, (pai, _) in procs.items() if pai in dentro and p not in dentro}
-            dentro |= novos
-            cresceu = bool(novos)
+        procs, dentro = _processos(), _familia(raiz) if raiz else set()
         saida = []
         for pid, mb in _vram_por_processo().items():
             if mb >= minimo and pid in procs and pid not in dentro and procs[pid][1].lower() != "dwm.exe":
@@ -392,8 +420,8 @@ class vez:
                         raise Cancelado(f"o trabalho {self.id} foi tirado da fila")
                     _muda(con, self.id, visto=agora, estado="esperando")
                     rodando, fila, hist = _le(con, agora)
-                motivo = None
-                if not rodando and fila[0]["id"] == self.id:
+                    motivo = NO_JOGO if _jogo(con) else None
+                if not motivo and not rodando and fila[0]["id"] == self.id:
                     motivo = _impede(fila[0], self.usa_voicestudio, agora - descarregou > 60)
                     if agora - descarregou > 60:
                         descarregou = agora
@@ -404,7 +432,7 @@ class vez:
                 with _tx() as con:
                     _muda(con, self.id, motivo=motivo)
                 onde = [t["id"] for t in fila].index(self.id) + 1
-                chave = (onde, rodando and rodando["id"], bool(motivo))
+                chave = (onde, rodando and rodando["id"], bool(motivo), motivo == NO_JOGO)
                 if chave != dito or time.time() - quando > 300:
                     dito, quando = chave, time.time()
                     comeca = next((c for t, c, _ in previsao(rodando, fila, hist, agora) if t["id"] == self.id), None)
@@ -420,7 +448,7 @@ class vez:
         agora = time.time()
         with _tx() as con:
             rodando, fila, _ = _le(con, agora)
-            if rodando or not fila or fila[0]["id"] != self.id:
+            if _jogo(con) or rodando or not fila or fila[0]["id"] != self.id:
                 return False
             _muda(con, self.id, estado="rodando", comecou=fila[0]["comecou"] or agora, trecho=agora, unidade=agora,
                   frente=0, motivo=None)
@@ -450,7 +478,7 @@ class vez:
     def alguem_espera(self):
         """Tem gente na fila? Quem está parado com o modelo carregado deve sair."""
         with _tx() as con:
-            return bool(_le(con, time.time())[1])
+            return bool(_jogo(con) or _le(con, time.time())[1])
 
     def ceder(self, liberar=None):
         """Entre unidades: se outro deve passar, chama liberar() (soltar a memória), espera a vez voltar e devolve True."""
@@ -458,9 +486,14 @@ class vez:
             return False
         with _tx() as con:
             rodando, fila, hist = _le(con, time.time())
-            if not rodando or rodando["id"] != self.id or not fila or not deve_ceder(rodando, fila[0], hist, time.time()):
+            if not rodando or rodando["id"] != self.id:
                 return False
-            outro = fila[0]
+            if _jogo(con):
+                outro = dict(nome="o jogo", prioridade=None)
+            elif fila and deve_ceder(rodando, fila[0], hist, time.time()):
+                outro = fila[0]
+            else:
+                return False
         _diz(f"dando a vez para {outro['nome']}; este volta depois")
         if liberar:
             liberar()
@@ -474,6 +507,103 @@ class vez:
         return True
 
 
+# ---------- modo jogo ----------
+
+def _congela(pids):
+    """Suspende os processos e anota quais foram, para soltar depois."""
+    novos = [(p, criado(p), (_processos().get(p) or (0, "?"))[1]) for p in pids]
+    novos = [n for n in novos if n[1]]
+    for _ in range(5):
+        with _tx() as con:  # anota antes: se este processo morrer no meio, "gpu volta" ainda solta todos
+            if not novos or not _jogo(con):
+                return
+            con.executemany("INSERT INTO congelados (pid, criado, nome, desde) VALUES (?, ?, ?, ?)", [(*n, time.time()) for n in novos])
+        with _tx() as con:  # com a transação na mão, nenhum deles é parado no meio de uma gravação na fila
+            if not _jogo(con):
+                return
+            for n in novos:
+                _suspende(n[0])
+        try:
+            with _tx(3) as con:
+                con.executemany("UPDATE congelados SET parado=1 WHERE pid=?", [n[:1] for n in novos])
+            return
+        except sqlite3.OperationalError:  # um deles parou segurando a leitura do banco: solta e tenta de novo
+            for n in novos:
+                _suspende(n[0], False)
+            with _tx() as con:
+                con.executemany("DELETE FROM congelados WHERE pid=? AND parado=0", [n[:1] for n in novos])
+
+
+def _aperta():
+    """Uma passada do modo jogo: tira da placa quem ainda usa. Devolve quem falta sair, ou None se o modo está desligado."""
+    with _tx() as con:
+        desde, rodando = _jogo(con), _le(con, time.time())[0]
+        parados = {p for p, c in con.execute("SELECT pid, criado FROM congelados") if criado(p) == c}
+    if not desde:
+        return None
+    _voicestudio("POST", "/system/flush-memory?unload_model=true")  # modelo parado; se estiver gerando, ele recusa
+    acabou, alvos, falta = time.time() - desde > GRACA, set(), []
+    if rodando and rodando["pid"] not in parados and rodando["cede"] and not acabou:
+        falta.append(rodando["nome"])
+    elif rodando:
+        alvos |= _familia(rodando["pid"])
+    for nome, pid, _ in [] if os.environ.get("FILA_GPU_FORA") == "nenhum" else de_fora(rodando and rodando["pid"]):
+        if pid in parados or not DE_MODELO.match(nome.split(" (")[0]):
+            continue
+        if "VoiceStudio" in nome and not acabou:
+            falta.append("Voice Studio")
+        else:
+            alvos.add(pid)
+    _congela(alvos - parados - {os.getpid()})
+    return falta
+
+
+def jogo():
+    """Liga o modo jogo e só volta quando a placa está livre."""
+    with _tx() as con:
+        if _jogo(con):
+            return "O modo jogo já estava ligado. Para devolver a placa: gpu volta"
+        con.execute("INSERT INTO jogo VALUES (?)", (time.time(),))
+    dito = None
+    while falta := _aperta():
+        if falta != dito:
+            _diz(f"esperando terminar a parte atual, no máximo {GRACA:.0f} s: {', '.join(falta)}")
+            dito = falta
+        time.sleep(1)
+    solto = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+    for saindo in (0x01000000, 0):  # fora do grupo de quem chamou, se der: fechar o terminal não derruba a vigia
+        try:
+            subprocess.Popen([sys.executable, os.path.abspath(__file__), "vigia"], creationflags=SEM_JANELA | saindo, **solto)
+            break
+        except OSError:
+            pass
+    s = status()
+    livre = f" {(s['placa']['total_mb'] - s['placa']['usada_mb']) / 1024:.1f} GB livres." if s["placa"] else ""
+    return (f"Modo jogo ligado, pode jogar.{livre} Nada entra na placa até: gpu volta"
+            + (f"\nCongelados, sem perder nada: {', '.join(s['jogo']['congelados'])}" if s["jogo"] and s["jogo"]["congelados"] else ""))
+
+
+def vigia():
+    """Enquanto o modo jogo durar, segura também quem aparecer depois."""
+    while _banco().exists() and _aperta() is not None:
+        time.sleep(5)
+
+
+def volta():
+    with _tx() as con:
+        agora, desde = time.time(), _jogo(con)
+        rodando = _le(con, agora)[0]
+        for c in con.execute("SELECT * FROM congelados").fetchall():
+            if criado(c["pid"]) != c["criado"]:
+                continue
+            _suspende(c["pid"], False)
+            if rodando and c["pid"] == rodando["pid"]:  # o tempo congelado não conta na duração
+                _muda(con, rodando["id"], trecho=rodando["trecho"] + agora - c["desde"], unidade=rodando["unidade"] + agora - c["desde"])
+        con.execute("DELETE FROM congelados")
+        con.execute("DELETE FROM jogo")
+    return f"Modo jogo desligado depois de {duracao(agora - desde)}. A fila voltou a andar." if desde else "O modo jogo já estava desligado."
+
+
 # ---------- consulta e ajuste ----------
 
 def status():
@@ -482,6 +612,7 @@ def status():
         rodando, fila, hist = _le(con, agora)
         ultimos = [dict(t) for t in con.execute("""SELECT id, nome, estado, gasto, terminou FROM trabalhos
                    WHERE estado NOT IN ('rodando', 'esperando') ORDER BY terminou DESC LIMIT 5""")]
+        desde, gelo = _jogo(con), [dict(c) for c in con.execute("SELECT * FROM congelados")]
     p = placa()
 
     def base(t):
@@ -489,15 +620,19 @@ def status():
                     pasta=t["pasta"], sessao=t["sessao"], pid=t["pid"])
     r = None
     if rodando:
-        falta = resto(rodando, hist, agora)
-        r = dict(base(rodando), rodando_ha_s=round(rodando["gasto"] + agora - rodando["trecho"]),
+        parou = next((c["desde"] for c in gelo if c["pid"] == rodando["pid"]), None)
+        ate = parou or agora
+        falta = resto(rodando, hist, ate)
+        r = dict(base(rodando), rodando_ha_s=round(rodando["gasto"] + ate - rodando["trecho"]), congelado=bool(parou),
                  falta_s=None if falta is None else round(falta), passou_da_estimativa=falta == 0, cede=bool(rodando["cede"]),
                  vai_ceder_para=fila[0]["id"] if fila and deve_ceder(rodando, fila[0], hist, agora) else None)
+    previstos = [(t, None, None) for t in fila] if desde else previsao(rodando, fila, hist, agora)
     return dict(
+        jogo=desde and dict(ha_s=round(agora - desde), congelados=[f"{c['nome']} (PID {c['pid']})" for c in gelo]),
         placa=p and dict(usada_mb=p[0], total_mb=p[1], uso_pct=p[2]), rodando=r,
         fila=[dict(base(t), espera_ha_s=round(agora - t["chegou"]), motivo=t["motivo"],
                    comeca_em_s=None if c is None else round(c), termina_em_s=None if f is None else round(f))
-              for t, c, f in previsao(rodando, fila, hist, agora) if t["estado"] == "esperando" and not (rodando and t["id"] == rodando["id"])],
+              for t, c, f in previstos if t["estado"] == "esperando" and not (rodando and t["id"] == rodando["id"])],
         fora_da_fila=[dict(nome=n, pid=pid, mb=mb) for n, pid, mb in de_fora(rodando and rodando["pid"])],
         ultimos=[dict(id=t["id"], nome=t["nome"], estado=t["estado"], durou_s=round(t["gasto"]),
                       ha_s=round(agora - t["terminou"])) for t in ultimos])
@@ -514,6 +649,9 @@ def duracao(s):
 
 def texto(s):
     linhas, r = [], s["rodando"]
+    if s["jogo"]:
+        linhas.append(f"MODO JOGO ligado há {duracao(s['jogo']['ha_s'])}: nada entra na placa até o usuário mandar gpu volta"
+                      + (f". Congelados: {', '.join(s['jogo']['congelados'])}" if s["jogo"]["congelados"] else ""))
     if s["placa"]:
         p = s["placa"]
         linhas.append(f"Placa: {p['usada_mb'] / 1024:.1f} de {p['total_mb'] / 1024:.0f} GB, {p['uso_pct']}% de uso")
@@ -524,6 +662,7 @@ def texto(s):
     if r:
         falta = "passou da estimativa" if r["passou_da_estimativa"] else f"faltam {duracao(r['falta_s'])}"
         linhas.append(f"Rodando: {nome(r)}, há {duracao(r['rodando_ha_s'])}, {falta if r['falta_s'] is not None else 'sem estimativa'}"
+                      + ("; congelado pelo modo jogo" if r["congelado"] else "")
                       + (f"; no próximo intervalo dá a vez para #{r['vai_ceder_para']}" if r["vai_ceder_para"] else ""))
     else:
         linhas.append("Rodando: nada da fila")
@@ -593,7 +732,8 @@ Antes de qualquer trabalho pesado na GPU (voz, vídeo, imagem, treino, Whisper n
 Para rodar: gpu run --nome "..." --min <estimativa> [--prioridade baixa|normal|alta|urgente] [--frente] [--vram <MB>] -- <programa> <argumentos>, em segundo plano. Ele entra na fila, espera a vez e começa sozinho; não espere em laço e não peça autorização para usar a fila.
 narrar.cmd, narrar_ps2.cmd, ps2 vozes, ps2 h3 e gerar_voz_v2.py já entram na fila sozinhos: não os ponha dentro de gpu run. Para dar prioridade a eles, defina GPU_PRIORIDADE.
 --frente: próximo da fila, sem interromper quem roda. urgente: também toma a vez no próximo intervalo de quem aceita ceder.
-Só mude, fure ou cancele trabalho de outra sessão se o usuário pedir."""
+Só mude, fure ou cancele trabalho de outra sessão se o usuário pedir.
+Modo jogo (gpu jogo / gpu volta, ou gpu_jogo): o usuário quer a placa livre para jogar. Ligue quando ele disser que vai jogar e desligue só quando ele disser que terminou. Ligado, os trabalhos continuam entrando na fila e começam sozinhos depois; avise e não contorne."""
 
 _ID = {"id": {"type": "integer", "description": "Número do trabalho em gpu_status"}}
 FERRAMENTAS = [
@@ -603,6 +743,8 @@ FERRAMENTAS = [
          inputSchema={"type": "object", "properties": _ID, "required": ["id"]}),
     dict(name="gpu_prioridade", description="Muda a prioridade de um trabalho. Maior que a do que está rodando: toma a vez no próximo intervalo, se ele aceita ceder.",
          inputSchema={"type": "object", "properties": {**_ID, "prioridade": {"type": "string", "enum": list(NIVEIS)}}, "required": ["id", "prioridade"]}),
+    dict(name="gpu_jogo", description="Modo jogo, só a pedido do usuário. ligar=true libera a placa: segura a fila e congela o que está rodando, sem perder nada. ligar=false devolve.",
+         inputSchema={"type": "object", "properties": {"ligar": {"type": "boolean"}}, "required": ["ligar"]}),
     dict(name="gpu_cancelar", description="Tira da fila um trabalho que ainda espera.",
          inputSchema={"type": "object", "properties": _ID, "required": ["id"]}),
 ]
@@ -623,7 +765,10 @@ def _mcp_responde(m):
             nome = p["name"]
             if nome not in {f["name"] for f in FERRAMENTAS}:
                 raise ValueError(f"ferramenta {nome} não existe")
-            t = texto(status()) if nome == "gpu_status" else ajusta(int(a["id"]), nome[4:], a.get("prioridade"))
+            if nome == "gpu_jogo":
+                t = jogo() if a["ligar"] else volta()
+            else:
+                t = texto(status()) if nome == "gpu_status" else ajusta(int(a["id"]), nome[4:], a.get("prioridade"))
             return {"content": [{"type": "text", "text": t}]}
         except (KeyError, ValueError, TypeError) as e:
             return {"content": [{"type": "text", "text": f"Não deu: {e}"}], "isError": True}
@@ -668,10 +813,18 @@ def main(argv=None):
         a.add_argument("id", type=int)
         if nome == "prioridade":
             a.add_argument("nivel", choices=NIVEIS)
+    sub.add_parser("jogo", help="libera a placa para jogar: segura a fila e congela o que está rodando")
+    sub.add_parser("volta", help="acabou o jogo: tudo continua de onde parou")
+    sub.add_parser("vigia")
     sub.add_parser("mcp", help="servidor MCP das sessões do Claude")
     o = ap.parse_args(argv)
     if o.acao == "mcp":
         return mcp()
+    if o.acao == "vigia":
+        return vigia()
+    if o.acao in ("jogo", "volta"):
+        print(jogo() if o.acao == "jogo" else volta())
+        return 0
     if o.acao == "status":
         s = status()
         print(json.dumps(s, ensure_ascii=False, indent=2) if o.json else texto(s))

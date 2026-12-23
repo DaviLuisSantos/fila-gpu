@@ -6,10 +6,13 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 os.environ["FILA_GPU_VOICESTUDIO"] = "nenhum"
 os.environ["FILA_GPU_PAUSA"] = "0.1"
+os.environ["FILA_GPU_FORA"] = "nenhum"  # o modo jogo dos testes não toca em processo de verdade
+os.environ["FILA_GPU_GRACA"] = "3"
 os.environ.pop("FILA_GPU_VEZ", None)
 os.environ.pop("GPU_PRIORIDADE", None)
 import fila_gpu as f
@@ -253,6 +256,72 @@ class ComProcessos(unittest.TestCase):
         self.assertEqual(f.status()["rodando"]["nome"], "x")
         self.ate(lambda: f.status()["rodando"] is None)
 
+    def joga(self):
+        self.addCleanup(f.volta)  # antes de apagar a pasta: solta quem ficou congelado e encerra a vigia
+        return f.jogo()
+
+    def test_jogo_congela_quem_nao_sabe_ceder_e_volta_de_onde_parou(self):
+        conta = "import time,sys\nfor i in range(40):\n    open(sys.argv[1],'a').write('x\\n'); time.sleep(0.1)"
+        p = subprocess.Popen([sys.executable, str(AQUI / "fila_gpu.py"), "run", "--nome", "x", "--vram", "0", "--", sys.executable, "-c", conta, str(self.diario)])
+        self.ate(lambda: len(self.linhas()) > 3)
+        self.assertIn("Congelados", self.joga())
+        n = len(self.linhas())
+        self.solta("with vez('outro'): nota('outro')\n")
+        self.ate(lambda: f.status()["fila"] and f.status()["fila"][0]["motivo"])
+        time.sleep(1.5)
+        self.assertEqual(len(self.linhas()), n)
+        s = f.status()
+        self.assertTrue(s["rodando"]["congelado"])
+        self.assertIn("MODO JOGO", f.texto(s))
+        self.assertIn("já estava ligado", f.jogo())
+        self.assertIn("desligado", f.volta())
+        self.assertEqual(p.wait(20), 0)
+        self.fecha()
+        self.assertEqual(self.linhas(), ["x"] * 40 + ["outro"])
+        x = next(u for u in f.status()["ultimos"] if u["nome"] == "x")
+        self.assertLess(x["durou_s"], 7)
+
+    def test_jogo_espera_quem_sabe_ceder_soltar_a_memoria(self):
+        self.solta("with vez('partes', unidades=9, minutos=9) as v:\n    for i in range(9):\n"
+                   "        if v.ceder(lambda: nota('solta')): nota('volta')\n        nota('p'); time.sleep(0.5); v.progresso()\n")
+        self.ate(lambda: "p" in self.linhas())
+        self.assertNotIn("Congelados", self.joga())
+        self.assertEqual(self.linhas()[-1], "solta")
+        self.assertIsNone(f.status()["rodando"])
+        time.sleep(1)
+        self.assertEqual(self.linhas()[-1], "solta")
+        f.volta()
+        self.fecha()
+        self.assertEqual((self.linhas().count("p"), self.linhas().count("volta")), (9, 1))
+
+    def test_jogo_congela_modelo_de_fora_e_poupa_o_resto(self):
+        ps = [self.solta(f"while True:\n    nota('{n}'); time.sleep(0.1)\n") for n in "ab"]
+        self.ate(lambda: {"a", "b"} <= set(self.linhas()))
+        fora = [("python.exe (WanGP)", ps[0].pid, 4000), ("jogo.exe", ps[1].pid, 6000)]
+        with mock.patch.dict(os.environ, FILA_GPU_FORA=""), mock.patch.object(f, "de_fora", lambda *a: fora), mock.patch.object(f.subprocess, "Popen"):
+            self.joga()
+            f._aperta()  # segunda passada não congela de novo: um "volta" solta tudo
+        n = self.linhas().count("a")
+        m = self.linhas().count("b")
+        self.ate(lambda: self.linhas().count("b") > m + 5)
+        self.assertEqual(self.linhas().count("a"), n)
+        f.volta()
+        self.ate(lambda: self.linhas().count("a") > n + 3)
+        for p in ps:
+            p.kill(), p.wait(), p.stderr.close()
+
+    def test_jogo_nao_trava_o_banco_com_quem_grava_sem_parar(self):
+        self.solta("with vez('grava', unidades=10**6, cede=False) as v:\n    fim = time.time() + 6\n    while time.time() < fim: v.progresso()\n")
+        self.ate(lambda: f.status()["rodando"])
+        for _ in range(5):
+            self.joga()
+            t0 = time.time()
+            with f._tx() as con:
+                con.execute("UPDATE trabalhos SET motivo=NULL")
+            self.assertLess(time.time() - t0, 2)
+            f.volta()
+        self.fecha()
+
     def test_falta_de_memoria_segura_e_mostra_o_motivo(self):
         self.solta("with vez('grande', vram=10**7): nota('nunca')\n")
         self.ate(lambda: f.status()["fila"] and f.status()["fila"][0]["motivo"])
@@ -274,7 +343,7 @@ class ComProcessos(unittest.TestCase):
         s = {x["id"]: x for x in map(json.loads, r.stdout.splitlines())}
         self.assertEqual(sorted(s), [1, 2, 3, 4, 5])
         self.assertIn("gpu run", s[1]["result"]["instructions"])
-        self.assertEqual(len(s[2]["result"]["tools"]), 4)
+        self.assertEqual(len(s[2]["result"]["tools"]), 5)
         self.assertIn("Fila vazia", s[3]["result"]["content"][0]["text"])
         self.assertTrue(s[4]["result"]["isError"])
         self.assertIn("error", s[5])
