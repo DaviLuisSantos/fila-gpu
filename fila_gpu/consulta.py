@@ -1,0 +1,90 @@
+"""O que a fila mostra e o que dá para mudar nela."""
+import time
+
+from .banco import jogo_ligado, le, muda, tx
+from .comum import duracao
+from .escalonador import NIVEIS, NOMES, deve_ceder, previsao, resto
+from .placa import de_fora, placa
+
+
+def status():
+    agora = time.time()
+    with tx() as con:
+        rodando, fila, hist = le(con, agora)
+        ultimos = [dict(t) for t in con.execute("""SELECT id, nome, estado, gasto, terminou FROM trabalhos
+                   WHERE estado NOT IN ('rodando', 'esperando') ORDER BY terminou DESC LIMIT 5""")]
+        desde, gelo = jogo_ligado(con), [dict(c) for c in con.execute("SELECT * FROM congelados")]
+    p = placa()
+
+    def base(t):
+        return dict(id=t["id"], nome=t["nome"], prioridade=NOMES[t["prioridade"]], unidades=t["unidades"], feitas=t["feitas"],
+                    pasta=t["pasta"], sessao=t["sessao"], pid=t["pid"])
+    r = None
+    if rodando:
+        parou = next((c["desde"] for c in gelo if c["pid"] == rodando["pid"]), None)
+        ate = parou or agora
+        falta = resto(rodando, hist, ate)
+        r = dict(base(rodando), rodando_ha_s=round(rodando["gasto"] + ate - rodando["trecho"]), congelado=bool(parou),
+                 falta_s=None if falta is None else round(falta), passou_da_estimativa=falta == 0, cede=bool(rodando["cede"]),
+                 vai_ceder_para=fila[0]["id"] if fila and deve_ceder(rodando, fila[0], hist, agora) else None)
+    previstos = [(t, None, None) for t in fila] if desde else previsao(rodando, fila, hist, agora)
+    return dict(
+        jogo=desde and dict(ha_s=round(agora - desde), congelados=[f"{c['nome']} (PID {c['pid']})" for c in gelo]),
+        placa=p and dict(usada_mb=p[0], total_mb=p[1], uso_pct=p[2]), rodando=r,
+        fila=[dict(base(t), espera_ha_s=round(agora - t["chegou"]), motivo=t["motivo"],
+                   comeca_em_s=None if c is None else round(c), termina_em_s=None if f is None else round(f))
+              for t, c, f in previstos if t["estado"] == "esperando" and not (rodando and t["id"] == rodando["id"])],
+        fora_da_fila=[dict(nome=n, pid=pid, mb=mb) for n, pid, mb in de_fora(rodando and rodando["pid"])],
+        ultimos=[dict(id=t["id"], nome=t["nome"], estado=t["estado"], durou_s=round(t["gasto"]),
+                      ha_s=round(agora - t["terminou"])) for t in ultimos])
+
+
+def texto(s):
+    linhas, r = [], s["rodando"]
+    if s["jogo"]:
+        linhas.append(f"MODO JOGO ligado há {duracao(s['jogo']['ha_s'])}: nada entra na placa até o usuário mandar gpu volta"
+                      + (f". Congelados: {', '.join(s['jogo']['congelados'])}" if s["jogo"]["congelados"] else ""))
+    if s["placa"]:
+        p = s["placa"]
+        linhas.append(f"Placa: {p['usada_mb'] / 1024:.1f} de {p['total_mb'] / 1024:.0f} GB, {p['uso_pct']}% de uso")
+
+    def nome(t):
+        partes = f", {t['feitas']} de {t['unidades']}" if t["unidades"] > 1 else ""
+        return f"#{t['id']} {t['nome']} (prioridade {t['prioridade']}{partes})"
+    if r:
+        falta = "passou da estimativa" if r["passou_da_estimativa"] else f"faltam {duracao(r['falta_s'])}"
+        linhas.append(f"Rodando: {nome(r)}, há {duracao(r['rodando_ha_s'])}, {falta if r['falta_s'] is not None else 'sem estimativa'}"
+                      + ("; congelado pelo modo jogo" if r["congelado"] else "")
+                      + (f"; no próximo intervalo dá a vez para #{r['vai_ceder_para']}" if r["vai_ceder_para"] else ""))
+    else:
+        linhas.append("Rodando: nada da fila")
+    for i, t in enumerate(s["fila"], 1):
+        quando = f"esperando: {t['motivo']}" if t["motivo"] else f"começa em {duracao(t['comeca_em_s'])}, termina em {duracao(t['termina_em_s'])}"
+        linhas.append(f"{i}º: {nome(t)}, {quando}")
+    if not s["fila"]:
+        linhas.append("Fila vazia")
+    for f in s["fora_da_fila"]:
+        linhas.append(f"Fora da fila: {f['nome']}, PID {f['pid']}, {f['mb'] / 1024:.1f} GB")
+    for t in s["ultimos"]:
+        linhas.append(f"Antes: #{t['id']} {t['nome']}, {t['estado']}, durou {duracao(t['durou_s'])}, há {duracao(t['ha_s'])}")
+    return "\n".join(linhas)
+
+
+def ajusta(id_, acao, prioridade=None):
+    """frente | prioridade | cancelar. Devolve a frase do que aconteceu; ValueError se não dá."""
+    with tx() as con:
+        rodando, _, _ = le(con, time.time())
+        t = con.execute("SELECT * FROM trabalhos WHERE id=?", (id_,)).fetchone()
+        if not t or t["estado"] not in ("esperando", "rodando"):
+            raise ValueError(f"o trabalho {id_} não está na fila")
+        if acao == "prioridade":
+            muda(con, id_, prioridade=NIVEIS[prioridade])
+            return f"#{id_} {t['nome']}: prioridade {prioridade}"
+        if t["estado"] == "rodando":
+            raise ValueError(f"o trabalho {id_} já está rodando; " + ("ele não entra na frente de ninguém" if acao == "frente"
+                             else "para interromper, encerre o programa dele"))
+        if acao == "frente":
+            muda(con, id_, frente=time.time())
+            return f"#{id_} {t['nome']}: é o próximo" + (f", depois de {rodando['nome']}" if rodando else "")
+        muda(con, id_, estado="cancelado", terminou=time.time())
+        return f"#{id_} {t['nome']}: saiu da fila"

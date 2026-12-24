@@ -1,3 +1,6 @@
+# estado da fila desta máquina e ajustes pessoais
 estado/
+config.json
+!tests/config.json
 antes/
 __pycache__/

@@ -4,12 +4,13 @@ Lê o JSON do hook no stdin. Se o comando for carregar modelo na placa por fora 
 Claude o comando certo. Só olha o que é executado: ler, buscar ou editar um arquivo que fala de GPU passa.
 Na dúvida, ou em qualquer erro daqui, deixa passar.
 """
-import ast
 import json
 import ntpath
 import os
 import re
 import sys
+
+from .comum import CONFIG
 
 LIVRE = "SEM_GPU"  # escrito no comando (SEM_GPU=1 comando), diz que ele não usa a placa
 MAX_LIDO = 400_000
@@ -19,12 +20,19 @@ PROGRAMAS = re.compile(r"^(llama-(server|cli|bench|perplexity|mtmd-cli|run|tts)|
                        r"faster-whisper.*|sd-cli|accelerate|torchrun|vllm)$")
 # Scripts e módulos conhecidos cujo arquivo de entrada nem sempre fala da placa.
 ENTRADAS = re.compile(r"(^|[\\/])wgp\.py$|comfyui[\\/](.*[\\/])?main\.py$|^(whisper|whisperx|voxcpm.*|vllm.*|llama_cpp.*|accelerate.*)$", re.I)
-CODIGO = re.compile(r"""\.cuda\(|["']cuda(:\d)?["']|\bfrom_pretrained\(|\bWhisperModel\(|whisper\.load_model\(|\bwhisperx\b|"""
-                    r"""\bllama_cpp\b|\bwhisper_gpu\b|CUDAExecutionProvider|:3900/generate""")
+# Módulos que só existem para carregar modelo na placa; config.json acrescenta os seus em "modulos_gpu".
+MODULOS = {"llama_cpp", "whisperx", *CONFIG.get("modulos_gpu", [])}
+PORTA_VOZ = (re.findall(r":(\d+)", CONFIG.get("voicestudio") or "") or [None])[0]  # quem pede áudio ao Voice Studio também usa a placa
+CODIGO = re.compile(r"""\.cuda\(|["']cuda(:\d)?["']|\bfrom_pretrained\(|\bWhisperModel\(|whisper\.load_model\(|"""
+                    r"""CUDAExecutionProvider|""" + "|".join(rf"\b{re.escape(m)}\b" for m in sorted(MODULOS)))
 CPU = re.compile(r"""device\s*=\s*["']cpu["']|["']--device["'],\s*["']cpu["']|--device[= ]cpu|CUDA_VISIBLE_DEVICES["'\]\s]*=\s*["']*(-1|["'\s])""")
 SO_AJUDA = {"--help", "-h", "--version", "-V", "--dry-run"}
 PALAVRAS = {"do", "then", "else", "elif", "if", "while", "until", "!", "{", "&", "exec", "nohup", "time", "command", "start", "start-process", "env",
             "winpty", "nice"}
+def _pede_voz(texto):
+    return bool(PORTA_VOZ) and f":{PORTA_VOZ}/generate" in texto
+
+
 _HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n(.*?)\n\s*\2(?=\n|$|\))", re.S)
 _AQUI = re.compile(r"@(['\"])\r?\n(.*?)\r?\n\1@", re.S)
 
@@ -69,10 +77,11 @@ def pedacos(texto):
 
 def _marcas(codigo):
     """(carrega modelo, pede a placa pelo nome, pede só a CPU), pelo que o Python executa e não por texto entre aspas."""
+    import ast  # pesado, e só precisa dele quem roda Python que fala da placa
     try:
         arvore = ast.parse(codigo)
     except (SyntaxError, ValueError, RecursionError):
-        return bool(CODIGO.search(codigo)), bool(re.search(r"""["']cuda|\.cuda\(|:3900/generate""", codigo)), bool(CPU.search(codigo))
+        return bool(CODIGO.search(codigo)) or _pede_voz(codigo), bool(re.search(r"""["']cuda|\.cuda\(""", codigo)) or _pede_voz(codigo), bool(CPU.search(codigo))
     textos = {n.value for n in ast.walk(arvore) if isinstance(n, ast.Constant) and isinstance(n.value, str) and len(n.value) < 200}
     chamadas = set()
     for n in ast.walk(arvore):
@@ -82,11 +91,11 @@ def _marcas(codigo):
             chamadas.add(f"{dono}.{nome}" if nome == "load_model" else nome)
         elif isinstance(n, (ast.Import, ast.ImportFrom)):
             nomes = [n.module or ""] if isinstance(n, ast.ImportFrom) else [a.name for a in n.names]
-            chamadas.update(x for x in nomes if x in ("llama_cpp", "whisperx", "whisper_gpu"))
-    voz = any(re.match(r"https?://\S+:3900/generate", t) for t in textos) or (
-        "/generate" in textos and any(re.match(r"https?://\S+:3900/?$", t) for t in textos))
+            chamadas.update(x for x in nomes if x in MODULOS)
+    voz = bool(PORTA_VOZ) and (any(re.match(rf"https?://\S+:{PORTA_VOZ}/generate", t) for t in textos)
+                               or "/generate" in textos and any(re.match(rf"https?://\S+:{PORTA_VOZ}/?$", t) for t in textos))
     placa = voz or "cuda" in chamadas or any(re.match(r"^cuda(:\d)?$", t) for t in textos)
-    modelo = placa or bool(chamadas & {"from_pretrained", "WhisperModel", "whisper.load_model", "llama_cpp", "whisperx", "whisper_gpu"})
+    modelo = placa or bool(chamadas & ({"from_pretrained", "WhisperModel", "whisper.load_model"} | MODULOS))
     return modelo, placa, bool(CPU.search(codigo))
 
 
@@ -246,7 +255,7 @@ class Analise:
         if nome == "ollama":
             return args[:1] == ["run"]
         if nome in ("curl", "wget", "invoke-restmethod", "invoke-webrequest", "irm", "iwr"):
-            return any(":3900/generate" in a for a in args)
+            return any(map(_pede_voz, args))
         if fundo:
             if nome in ("bash", "sh", "cmd", "powershell", "pwsh"):
                 for i, a in enumerate(args):
@@ -315,8 +324,8 @@ def recado(ferramenta):
         "Servidor de modelo (llama-server etc.) segura a vez enquanto estiver aberto: feche assim que terminar.\n"
         f"Só se o comando não usa a placa: {livre}")
     try:
-        import fila_gpu
-        t += "\n\nFila agora:\n" + fila_gpu.texto(fila_gpu.status())
+        from .consulta import status, texto  # só agora: quase todo comando passa sem precisar da fila
+        t += "\n\nFila agora:\n" + texto(status())
     except Exception:
         pass
     return t
@@ -335,6 +344,3 @@ def main():
         return
     print(json.dumps({"hookSpecificOutput": saida}, ensure_ascii=False))
 
-
-if __name__ == "__main__":
-    main()

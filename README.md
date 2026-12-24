@@ -1,11 +1,73 @@
-# Fila da GPU
+# fila-gpu
 
-Um trabalho por vez na placa de vídeo, com a fila visível para qualquer sessão do Claude, terminal ou script.
-Sem servidor: o estado fica em `estado/fila.db` e quem espera confere a vez a cada 2 s.
+[![testes](https://github.com/DaviLuisSantos/fila-gpu/actions/workflows/testes.yml/badge.svg)](https://github.com/DaviLuisSantos/fila-gpu/actions/workflows/testes.yml)
+![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4)
+![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776ab)
+![sem dependências](https://img.shields.io/badge/depend%C3%AAncias-nenhuma-2ea44f)
+[![MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-lightgrey)](LICENSE)
+
+**Uma fila para a sua placa de vídeo.** Várias sessões do Claude Code, scripts e terminais dividem uma GPU só, um trabalho
+por vez, e você toma a placa de volta com um comando quando quiser jogar.
+
+> **In English:** a GPU job queue for a single Windows PC shared by several Claude Code sessions, scripts and you. One job at a
+> time, shortest first, with priorities, ETAs, a hook that stops agents from bypassing the queue, and a game mode that freezes
+> everything and resumes it later. Python standard library only, no daemon. Docs, commands and messages are in Portuguese.
+
+```text
+$ gpu status
+Placa: 7.4 de 12 GB, 100% de uso
+Rodando: #12 Clipes do episódio 3 (prioridade normal, 4 de 10), há 8 min, faltam 12 min; no próximo intervalo dá a vez para #14
+1º: #14 Voz do trailer (prioridade normal), começa em 1 min, termina em 3 min
+2º: #13 Treino da LoRA (prioridade baixa), começa em 15 min, termina em 1 h 00 min
+```
+
+## Por que existe
+
+Quando dois modelos não cabem juntos na placa, o Windows não dá erro: ele joga parte da memória para a RAM e os dois passam a
+rodar várias vezes mais devagar. Isso acontece o tempo todo quando duas ou três sessões de um agente resolvem gerar voz,
+transcrever e renderizar ao mesmo tempo, porque uma não sabe da outra.
+
+Um depois do outro termina antes de todos juntos. A fila faz isso sem ninguém precisar combinar nada.
+
+## O que ela faz
+
+- **Um trabalho por vez**, visível de qualquer terminal, script ou sessão do Claude, com quanto falta e quando o seu começa.
+- **O mais curto passa na frente**, inclusive de quem já está rodando, se ele souber dar a vez. A conta inclui o tempo de
+  recarregar o modelo, então a troca só acontece quando compensa.
+- **Prioridades** (`baixa`, `normal`, `alta`, `urgente`), furar a fila e envelhecimento: ninguém espera para sempre.
+- **Estimativas que aprendem** com o ritmo do próprio trabalho e com os anteriores do mesmo tipo.
+- **O Claude usa sozinho.** Um hook lê o comando antes de rodar. Se ele carrega um modelo na placa por fora da fila, o comando é
+  barrado e o Claude recebe de volta o jeito certo.
+- **Modo jogo**: `gpu jogo` libera a placa, `gpu volta` faz tudo continuar de onde parou.
+- **Sem servidor e sem dependências.** Só a biblioteca padrão do Python e um arquivo SQLite. Se um programa morre, a vez dele é
+  liberada sozinha.
+
+## Instalar
+
+Precisa de Windows, placa NVIDIA e Python 3.10 ou mais novo.
+
+```powershell
+git clone https://github.com/DaviLuisSantos/fila-gpu
+python fila-gpu\gpu.py instalar
+```
+
+O instalador faz quatro coisas, e pode ser rodado de novo sem repetir nada:
+
+| O quê | Onde |
+|---|---|
+| Atalho `gpu`, para PowerShell, cmd e Git Bash | `~\.local\bin` (outra pasta: `--pasta`) |
+| Hook que barra GPU fora da fila | `~\.claude\settings.json` |
+| Regra curta ensinando o Claude a usar a fila | `~\.claude\CLAUDE.md` |
+| Servidor MCP `fila-gpu` | via `claude mcp add` |
+
+Antes da primeira mudança, cada arquivo do Claude ganha uma cópia `.antes-da-fila-gpu` ao lado. Não usa o Claude Code?
+`python fila-gpu\gpu.py instalar --so-atalho`. Para desfazer: `gpu desinstalar`.
+
+Não mova a pasta depois de instalar: a fila mora nela. Se mover, rode `instalar` de novo.
 
 ## Usar
 
-```
+```text
 gpu status                                     o que roda, quanto falta, quem espera
 gpu run --nome "Treino X" --min 40 -- comando  entra na fila, espera e roda
 gpu frente 12                                  o trabalho 12 vira o próximo, sem interromper o atual
@@ -15,68 +77,133 @@ gpu jogo                                       libera a placa para jogar
 gpu volta                                      acabou o jogo: tudo continua de onde parou
 ```
 
-`gpu run` aceita `--prioridade`, `--frente`, `--tipo` (duração sai do histórico), `--vram MB` (padrão 5000 livres para começar;
-0 não confere) e `--voicestudio` (o comando usa o Voice Studio).
+Opções do `gpu run`:
 
-Entram na fila sozinhos: `narrar.cmd`, `narrar_ps2.cmd`, `ps2 vozes`, `ps2 h3`, `gerar_voz_v2.py` e os scripts que copiam a
-função `gerar` dele, `refazer_frases.py`. Para mudar a prioridade deles: `$env:GPU_PRIORIDADE = "alta"` antes de rodar.
+| Opção | Para quê |
+|---|---|
+| `--min 40` | duração estimada; sem ela o trabalho vai para trás dos que têm |
+| `--vram 7000` | MB livres necessários para começar (padrão 5000; 0 não confere) |
+| `--prioridade alta` | nível inicial (também pela variável `GPU_PRIORIDADE`) |
+| `--frente` | entra como o próximo |
+| `--tipo treino` | nome comum a trabalhos parecidos; a duração passa a sair do histórico deles |
+| `--voicestudio` | o comando usa o Voice Studio, então não descarrega o modelo dele |
+
+`gpu run` devolve o código de saída do comando. Um processo filho de quem já tem a vez não entra na fila de novo.
+
+### No Claude Code
+
+Peça do jeito normal: "gera a voz do capítulo 2", "transcreve esse vídeo". Ele entra na fila, diz quem está na frente e quanto
+falta, e o trabalho começa sozinho. "Isso é urgente", "passa na frente" e "vou jogar" também funcionam.
+
+O hook olha só o que é **executado**, e segue `cd`, variáveis, heredocs, `.cmd`, `.ps1`, `.sh` e os módulos que o script Python
+importa. Ler, buscar ou editar um arquivo que fala de CUDA passa direto. Na dúvida, ele deixa passar. Se barrar algo que não usa
+a placa:
+
+```text
+SEM_GPU=1 python script.py            Bash
+$env:SEM_GPU=1; python script.py      PowerShell
+```
 
 ## Modo jogo
 
-`gpu jogo` faz três coisas até o `gpu volta`:
+Do `gpu jogo` até o `gpu volta`:
 
-- ninguém da fila começa; quem chega continua entrando nela e espera;
-- quem está rodando e sabe dar a vez termina a parte atual e solta a memória, em no máximo 45 s; os demais são congelados na
-  hora, sem perder nada;
-- programa de modelo fora da fila (python, llama-server, ollama, koboldcpp) com mais de 1 GB na placa também é congelado,
-  inclusive se aparecer depois: uma vigia confere a cada 5 s. O jogo, o navegador e o resto do Windows nunca são tocados.
+1. ninguém da fila começa; quem chega continua entrando nela e espera;
+2. quem está rodando e sabe dar a vez termina a parte atual e solta a memória, em no máximo 45 s; os outros são congelados na
+   hora, sem perder nada;
+3. programa de modelo fora da fila (`python`, `llama-*`, `ollama`, `koboldcpp`) com mais de 1 GB na placa também é congelado,
+   mesmo que apareça depois.
 
-Congelado não gasta processamento, mas a memória dele continua reservada na placa e na RAM.
-O modo não desliga sozinho, nem reiniciando o computador.
+Nenhum outro programa é tocado; a exceção seria um jogo que rode como `python.exe`. Congelado não gasta processamento, mas a
+memória dele continua reservada. O modo não desliga sozinho, nem reiniciando o computador.
 
-## O Claude usa sozinho
+## Em Python: dar a vez no meio
 
-- A seção "GPU" de `~/.claude/CLAUDE.md`, lida por toda sessão, manda passar pela fila.
-- `trava.py` é um hook PreToolUse (Bash e PowerShell, em `~/.claude/settings.json`): se o comando carrega modelo na placa por
-  fora da fila, nega e responde com o comando certo e o estado da fila. Lê também o script chamado e os módulos que ele importa.
-- Alarme falso: `SEM_GPU=1 comando` (PowerShell: `$env:SEM_GPU=1; comando`).
-- Não enxerga GPU usada por dentro de `npm run` ou de um programa que chama outro. Nesses, ponha `vez` no script.
-
-Instalar noutra máquina: `gpu` e `gpu.cmd` numa pasta do PATH, o hook, a seção do CLAUDE.md e
-`claude mcp add -s user fila-gpu -- gpu.cmd mcp`.
-
-## Quem passa primeiro
-
-1. Quem foi posto na `frente`.
-2. A maior prioridade. Cada 30 min de espera sobe um nível, até alta; só urgente continua acima.
-3. O mais curto.
-4. Quem chegou antes.
-
-O trabalho que está rodando dá a vez, entre uma parte e outra, quando o primeiro da fila tem prioridade maior ou, na mesma
-prioridade, termina antes dele já contando o tempo de recarregar o modelo. No máximo 3 vezes por trabalho na mesma
-prioridade, e nunca se o que falta é menor que a recarga. `gpu run` não cede no meio: o comando roda inteiro.
-
-A duração usa o ritmo medido no próprio trabalho, senão a mediana dos últimos 10 do mesmo tipo, senão a estimativa informada.
-
-## Limites
-
-- Quem não passa pela fila (tela do Voice Studio, ComfyUI, servidor de modelo local) aparece em `status` como "fora da fila",
-  mas não é parado. A vez só começa com a memória que o trabalho pede.
-- Ao dar a vez, a fila descarrega o modelo parado do Voice Studio; a próxima geração nele recarrega em 1 a 1,5 min.
-
-## Em Python
+Um trabalho longo feito de várias partes pode deixar um curto passar entre uma e outra:
 
 ```python
-sys.path.insert(0, r"D:\Projetos\fila-gpu"); from fila_gpu import vez
+import sys
+sys.path.insert(0, r"C:\caminho\para\fila-gpu")
+from fila_gpu import vez
 
-with vez("Vozes ep 3", tipo="ps2-vozes", unidades=8, minutos=6, vram=6500) as v:
+with vez("Vozes do episódio 3", tipo="vozes", unidades=len(falas), minutos=6, vram=6500) as v:
+    modelo = carrega()
     for fala in falas:
-        if v.ceder(descarrega):   # solta a memória se for dar a vez; True quando voltou
-            carrega()
-        gera(fala)
+        if v.ceder(descarrega):   # solta a memória se for dar a vez; True quando a vez voltou
+            modelo = carrega()
+        gera(modelo, fala)
         v.progresso()
 ```
 
-Um processo filho de quem já tem a vez não entra na fila de novo.
+Se o código não chama `ceder()`, passe `cede=False`: ele roda inteiro, e o modo jogo o congela na hora em vez de esperar.
 
-Testes, sem usar a placa: `python teste.py`.
+## Quem passa primeiro
+
+```mermaid
+flowchart LR
+    A[Chega um trabalho] --> B{Placa livre e<br>memória suficiente?}
+    B -- sim --> R[Roda]
+    B -- não --> F["Fila, em ordem:<br>1. posto na frente<br>2. maior prioridade<br>3. mais curto<br>4. chegou antes"]
+    F --> C{Entre uma parte e outra:<br>o primeiro da fila é mais urgente,<br>ou termina antes mesmo<br>contando a recarga?}
+    C -- sim --> T[Quem roda dá a vez<br>e volta depois]
+    C -- não --> E[Espera acabar]
+    T --> R
+    E --> R
+```
+
+- A cada 30 min de espera o trabalho sobe um nível, até `alta`. Só `urgente` continua acima.
+- Um trabalho dá a vez no máximo 3 vezes para outros da mesma prioridade, e nunca se o que falta é menor que a recarga.
+- A duração sai do ritmo medido no próprio trabalho; sem ele, da mediana dos últimos 10 do mesmo tipo; sem ela, do `--min`.
+
+## Configuração
+
+Opcional. Copie `config.exemplo.json` para `config.json` e deixe só o que usar:
+
+| Chave | Para quê |
+|---|---|
+| `voicestudio` | endereço do Voice Studio; a fila descarrega o modelo parado dele quando a placa é de outro |
+| `modulos_gpu` | módulos Python seus que carregam modelo na placa; importar um deles conta como usar a GPU |
+| `scripts_integrados` | scripts que já entram na fila sozinhos; o Claude fica sabendo pelo MCP |
+| `apelidos` | pedaços de caminho que identificam um programa no `gpu status` |
+
+## Limites
+
+- Uma placa só, e só no Windows.
+- `gpu run` não pausa no meio para outro trabalho passar: o comando roda inteiro (o modo jogo congela).
+- O hook não vê GPU usada por dentro de `npm run` ou de um programa que chama outro. Nesses, use `gpu run` ou ponha `vez` no script.
+- O que você abre na mão, como o ComfyUI, aparece no `gpu status` como "fora da fila", mas só é parado pelo modo jogo.
+
+## Por dentro
+
+```text
+gpu.py                  entrada única, chamada pelo atalho, pelo hook e pelo MCP
+fila_gpu/
+  escalonador.py        quem passa primeiro (funções puras)
+  banco.py              estado em SQLite: estado/fila.db
+  turno.py              esperar, segurar, dar a vez e devolver
+  jogo.py               modo jogo
+  placa.py              Windows e NVIDIA: processos, memória por processo, congelar
+  consulta.py           status, frente, prioridade, cancelar
+  trava.py              o hook do Claude Code
+  mcp.py  cli.py        as duas portas de entrada
+  instalar.py           atalho, hook, regra e MCP
+  voicestudio.py        integração opcional
+tests/                  trabalhos de mentira; não usam a placa
+```
+
+Quem espera confere a vez a cada 2 s, numa transação que só um processo por vez consegue abrir. O dono da vez é identificado pelo
+PID e pela hora de criação do processo, então um PID reaproveitado não engana a fila.
+
+```powershell
+python -m unittest discover -s tests
+```
+
+## Projetos parecidos
+
+[gpushift](https://github.com/EdwardGlockner/gpushift) tem painel no navegador e várias placas.
+[dibs](https://github.com/andrewboldi/dibs) e [gpuq](https://github.com/spunwave/gpuq) são para Linux.
+[pueue](https://github.com/Nukesor/pueue) é uma ótima fila de comandos, sem olhar para a GPU.
+
+## Licença
+
+[MIT](LICENSE)
