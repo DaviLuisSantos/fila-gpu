@@ -148,6 +148,7 @@ Se o código não chama `ceder()`, passe `cede=False`: ele roda inteiro, e o mod
 Quem está rodando e sabe ceder dá a vez, entre uma parte e outra, quando o primeiro da fila é mais urgente ou terminaria antes
 dele mesmo contando a recarga do modelo. Depois ele volta de onde parou.
 
+- Quem não cabe na memória por causa de um programa de fora da fila continua em primeiro, mas não segura quem cabe.
 - A cada 30 min de espera o trabalho sobe um nível, até `alta`. Só `urgente` continua acima.
 - Um trabalho dá a vez no máximo 3 vezes para outros da mesma prioridade, e nunca se o que falta é menor que a recarga.
 - A duração sai do ritmo medido no próprio trabalho; sem ele, da mediana dos últimos 10 do mesmo tipo, ou do

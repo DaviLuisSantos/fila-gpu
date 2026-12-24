@@ -12,6 +12,7 @@ from .comum import SEM_JANELA, VAR, Cancelado, diz, duracao
 from .escalonador import NIVEIS, carona, curto_perto_de, deve_ceder, previsao
 from .placa import criado, de_fora, placa, vram_da_familia
 
+ACABANDO = "está terminando"  # espera curta, por uma carona: não libera ninguém para ultrapassar
 NO_JOGO = "modo jogo ligado; gpu volta devolve a placa"
 
 
@@ -28,15 +29,23 @@ def _impede(t, usa_voicestudio, descarregar, juntos=()):
         if descarregar:
             voicestudio.descarrega()
     if juntos and not t["vram"]:
-        return f"{juntos[0][1]['nome']} está terminando"
+        return f"{juntos[0][1]['nome']} {ACABANDO}"
     p = placa() if t["vram"] else None
     reservado = sum(_falta_ocupar(mb, j) for mb, j in juntos)
     if p and p[1] - p[0] - reservado < t["vram"]:
         if juntos:
-            return f"{juntos[0][1]['nome']} está terminando e a memória não dá para os dois"
+            return f"{juntos[0][1]['nome']} {ACABANDO} e a memória não dá para os dois"
         quem = ", ".join(f"{n} {mb / 1024:.1f} GB" for n, _, mb in de_fora()[:3])
         return f"só {(p[1] - p[0]) / 1024:.1f} GB livres e precisa de {t['vram'] / 1024:.1f}" + (f"; usando agora: {quem}" if quem else "")
     return None
+
+
+def _pode_tentar(id_, rodando, fila, juntos):
+    """É o primeiro da fila, ou todos à frente dele já tentaram e estão presos por falta de memória."""
+    if rodando or id_ not in [t["id"] for t in fila]:
+        return False
+    frente = fila[:[t["id"] for t in fila].index(id_)]
+    return not frente or not juntos and all(t["motivo"] and ACABANDO not in t["motivo"] for t in frente)
 
 
 class vez:
@@ -119,8 +128,8 @@ class vez:
                     rodando, fila, hist = le(con, agora)
                     motivo = NO_JOGO if jogo_ligado(con) else None
                     juntos = [(precisa(con, t), t) for t in de_carona(con)]
-                if not motivo and not rodando and fila[0]["id"] == self.id:
-                    motivo = _impede(fila[0], self.usa_voicestudio, agora - descarregou > 60, juntos)
+                if not motivo and _pode_tentar(self.id, rodando, fila, [t for _, t in juntos]):
+                    motivo = _impede(next(t for t in fila if t["id"] == self.id), self.usa_voicestudio, agora - descarregou > 60, juntos)
                     if agora - descarregou > 60:
                         descarregou = agora
                     if not motivo and self._entra():
@@ -152,9 +161,10 @@ class vez:
         agora = time.time()
         with tx() as con:
             rodando, fila, _ = le(con, agora)
-            if jogo_ligado(con) or rodando or not fila or fila[0]["id"] != self.id:
+            if jogo_ligado(con) or not _pode_tentar(self.id, rodando, fila, de_carona(con)):
                 return False
-            muda(con, self.id, estado="rodando", comecou=fila[0]["comecou"] or agora, trecho=agora, unidade=agora,
+            eu = next(t for t in fila if t["id"] == self.id)
+            muda(con, self.id, estado="rodando", comecou=eu["comecou"] or agora, trecho=agora, unidade=agora,
                   frente=0, motivo=None)
         self._comeca()
         return True

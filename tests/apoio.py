@@ -33,7 +33,8 @@ class ComProcessos(unittest.TestCase):
     def solta(self, corpo):
         arq = self.pasta / f"p{len(self.vivos)}.py"
         arq.write_text(f"import sys, time, os\nsys.path.insert(0, r'{RAIZ}')\nfrom fila_gpu import vez\n"
-                       f"def nota(x):\n    with open(r'{self.diario}', 'a') as d: d.write(x + '\\n')\n" + corpo, encoding="utf-8")
+                       f"def nota(x):\n    with open(r'{self.diario}', 'a') as d: d.write(x + '\\n')\n"
+                       f"def ate(x):\n    while x not in open(r'{self.diario}').read().split(): time.sleep(0.05)\n" + corpo, encoding="utf-8")
         p = subprocess.Popen([sys.executable, str(arq)], stderr=subprocess.PIPE)
         self.vivos.append(p)
         return p

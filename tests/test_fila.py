@@ -31,7 +31,7 @@ class Fila(ComProcessos):
         self.assertEqual(self.linhas(), ["longo", "solta", "curto", "volta", "fim-longo"])
 
     def test_frente_prioridade_e_cancelar(self):
-        dono = self.solta("with vez('dono', minutos=9, cede=False):\n    nota('dono')\n    time.sleep(3)\n")
+        dono = self.solta("with vez('dono', minutos=9, cede=False):\n    nota('dono')\n    ate('vai')\n")
         self.ate(lambda: self.linhas() == ["dono"])
         for n, m in (("a", 1), ("b", 2), ("c", 3), ("d", 4)):
             self.solta(f"from fila_gpu import Cancelado\ntry:\n    with vez('{n}', minutos={m}): nota('{n}')\n"
@@ -44,9 +44,11 @@ class Fila(ComProcessos):
         self.assertEqual([x["nome"] for x in consulta.status()["fila"]], ["d", "c", "b"])
         with self.assertRaises(ValueError):
             consulta.ajusta(consulta.status()["rodando"]["id"], "cancelar")
+        with open(self.diario, "a") as d:
+            d.write("vai\n")
         dono.wait()
         self.fecha()
-        self.assertEqual([x for x in self.linhas() if x != "fora-a"], ["dono", "d", "c", "b"])
+        self.assertEqual([x for x in self.linhas() if x != "fora-a"], ["dono", "vai", "d", "c", "b"])
         self.assertIn("fora-a", self.linhas())
 
     def test_parado_com_modelo_carregado_nao_conta_tempo_e_aceita_mais(self):
@@ -96,9 +98,10 @@ class Fila(ComProcessos):
         self.ate(lambda: consulta.status()["rodando"] is None)
 
     def test_curto_pega_carona_so_se_couber(self):
-        self.solta("with vez('longo', minutos=30, vram=5000, cede=False):\n    nota('longo')\n    time.sleep(4)\n    nota('fim-longo')\n")
+        self.solta("with vez('longo', minutos=30, vram=5000, cede=False):\n    nota('longo')\n    ate('fim-curto')\n    nota('fim-longo')\n")
         self.ate(lambda: self.linhas() == ["longo"])
         self.solta("with vez('gordo', minutos=1, vram=4500): nota('gordo')\n")
+        self.ate(lambda: consulta.status()["fila"])
         self.solta("import subprocess\nwith vez('curto', minutos=1, vram=3000):\n    nota('curto')\n    time.sleep(1.5)\n"
                    f"    subprocess.run([sys.executable, r'{RAIZ / 'gpu.py'}', 'run', '--nome', 'filho', '--', sys.executable, '-c', 'pass'], check=True, timeout=15)\n"
                    "    nota('fim-curto')\n")
@@ -110,14 +113,17 @@ class Fila(ComProcessos):
         self.assertEqual(self.linhas(), ["longo", "curto", "fim-curto", "fim-longo", "gordo"])
 
     def test_o_proximo_espera_a_carona_se_a_memoria_nao_der(self):
-        self.solta("with vez('longo', minutos=30, vram=5000, cede=False):\n    nota('longo')\n    time.sleep(1.5)\n    nota('fim-longo')\n")
+        self.solta("with vez('longo', minutos=30, vram=5000, cede=False):\n    nota('longo')\n    ate('todos')\n    nota('fim-longo')\n")
         self.ate(lambda: self.linhas() == ["longo"])
-        self.solta("with vez('curto', minutos=1, vram=3000):\n    nota('curto')\n    time.sleep(3)\n    nota('fim-curto')\n")
+        self.solta("with vez('curto', minutos=1, vram=3000):\n    nota('curto')\n    ate('fim-longo')\n    time.sleep(1.5)\n    nota('fim-curto')\n")
         self.ate(lambda: "curto" in self.linhas())
         self.solta("with vez('grande', minutos=20, vram=8000): nota('grande')\n")
         self.solta("with vez('sem-conta', minutos=30): nota('sem-conta')\n")
+        self.ate(lambda: len(consulta.status()["fila"]) == 2)
+        with open(self.diario, "a") as d:
+            d.write("todos\n")
         self.fecha()
-        self.assertEqual(self.linhas(), ["longo", "curto", "fim-longo", "fim-curto", "grande", "sem-conta"])
+        self.assertEqual(self.linhas(), ["longo", "curto", "todos", "fim-longo", "fim-curto", "grande", "sem-conta"])
 
     def test_mede_o_pico_e_passa_a_reservar_o_que_foi_usado(self):
         with mock.patch.object(turno, "vram_da_familia", lambda pid: 6100), turno.vez("guloso", vram=2000):
@@ -149,6 +155,17 @@ class Fila(ComProcessos):
             t0 = time.time()
             self.assertFalse(voicestudio.gerando())
             self.assertLess(time.time() - t0, 1)
+
+    def test_quem_nao_cabe_nao_trava_quem_cabe(self):
+        self.solta("with vez('enorme', minutos=1, vram=11000): nota('enorme')\n")
+        self.ate(lambda: consulta.status()["fila"] and consulta.status()["fila"][0]["motivo"])
+        self.solta("with vez('cabe', minutos=5, vram=4000): nota('cabe')\n")
+        self.ate(lambda: self.linhas() == ["cabe"])
+        self.assertEqual(consulta.status()["fila"][0]["nome"], "enorme")
+        self.vivos[0].kill()
+        self.vivos[0].wait()
+        self.vivos.pop(0).stderr.close()
+        self.fecha()
 
     def test_falta_de_memoria_segura_e_mostra_o_motivo(self):
         self.solta("with vez('grande', vram=10**7): nota('nunca')\n")
