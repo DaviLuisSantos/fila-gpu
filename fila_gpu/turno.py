@@ -2,27 +2,38 @@
 import os
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 
 from . import voicestudio
-from .banco import jogo_ligado, le, muda, tx
+from .banco import de_carona, jogo_ligado, le, muda, precisa, tx
 from .comum import SEM_JANELA, VAR, Cancelado, diz, duracao
-from .escalonador import NIVEIS, deve_ceder, previsao
-from .placa import criado, de_fora, placa
+from .escalonador import NIVEIS, carona, curto_perto_de, deve_ceder, previsao
+from .placa import criado, de_fora, placa, vram_da_familia
 
 NO_JOGO = "modo jogo ligado; gpu volta devolve a placa"
 
 
-def _impede(t, usa_voicestudio, descarregar):
+def _falta_ocupar(mb, t):
+    """MB que um trabalho em andamento ainda pode pedir, além do que já usa."""
+    return max(0, mb - vram_da_familia(t["pid"]))
+
+
+def _impede(t, usa_voicestudio, descarregar, juntos=()):
     """Por que a placa ainda não serve para este trabalho (alguém de fora da fila), ou None."""
     if not usa_voicestudio:
         if voicestudio.gerando():
             return "o Voice Studio está gerando um áudio"
         if descarregar:
             voicestudio.descarrega()
+    if juntos and not t["vram"]:
+        return f"{juntos[0][1]['nome']} está terminando"
     p = placa() if t["vram"] else None
-    if p and p[1] - p[0] < t["vram"]:
+    reservado = sum(_falta_ocupar(mb, j) for mb, j in juntos)
+    if p and p[1] - p[0] - reservado < t["vram"]:
+        if juntos:
+            return f"{juntos[0][1]['nome']} está terminando e a memória não dá para os dois"
         quem = ", ".join(f"{n} {mb / 1024:.1f} GB" for n, _, mb in de_fora()[:3])
         return f"só {(p[1] - p[0]) / 1024:.1f} GB livres e precisa de {t['vram'] / 1024:.1f}" + (f"; usando agora: {quem}" if quem else "")
     return None
@@ -44,11 +55,13 @@ class vez:
         self.dados = dict(nome=nome, tipo=tipo, unidades=max(1, unidades), minutos=minutos, prioridade=NIVEIS[prioridade],
                           cede=int(cede), custo=custo, vram=vram, frente=time.time() if frente else 0)
         self.id = None  # None também quando a vez já é do processo pai
+        self._mede = None  # evento que encerra a medição do pico de memória
 
     def __enter__(self):
         if self._herdada():
             return self
-        eu, agora = os.getpid(), time.time()
+        self.pid = eu = os.getpid()
+        agora = time.time()
         d = dict(self.dados, estado="esperando", pid=eu, criado=criado(eu), chegou=agora, espera_desde=agora, visto=agora,
                  pasta=os.getcwd(), sessao=os.environ.get("CLAUDE_CODE_HOST_SESSION_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID"))
         with tx() as con:
@@ -73,16 +86,18 @@ class vez:
             return False
         with tx() as con:
             r = le(con, time.time())[0]
-            return bool(r and str(r["id"]) == pai)
+            return pai in [str(t["id"]) for t in [r, *de_carona(con)] if t]
 
     def _sai(self, estado):
         if self.id is None:
             return
         os.environ.pop(VAR, None)
+        if self._mede:
+            self._mede.set()
         agora = time.time()
         with tx() as con:
             t = con.execute("SELECT * FROM trabalhos WHERE id=?", (self.id,)).fetchone()
-            if t["estado"] == "rodando":
+            if t["estado"] in ("rodando", "carona"):
                 # sem progresso marcado, o trabalho inteiro conta como feito; com tudo pronto, o tempo parado depois não conta
                 feitas = t["unidades"] if estado == "fim" and not t["feitas"] else t["feitas"]
                 gasto = t["gasto"] + (agora - t["trecho"] if t["feitas"] < t["unidades"] else 0)
@@ -92,7 +107,7 @@ class vez:
 
     def _espera(self):
         pausa = float(os.environ.get("FILA_GPU_PAUSA", 2))
-        dito, quando, descarregou = None, 0, 0
+        dito, quando, descarregou, olhou = None, 0, 0, 0
         try:
             while True:
                 agora = time.time()
@@ -103,13 +118,20 @@ class vez:
                     muda(con, self.id, visto=agora, estado="esperando")
                     rodando, fila, hist = le(con, agora)
                     motivo = NO_JOGO if jogo_ligado(con) else None
+                    juntos = [(precisa(con, t), t) for t in de_carona(con)]
                 if not motivo and not rodando and fila[0]["id"] == self.id:
-                    motivo = _impede(fila[0], self.usa_voicestudio, agora - descarregou > 60)
+                    motivo = _impede(fila[0], self.usa_voicestudio, agora - descarregou > 60, juntos)
                     if agora - descarregou > 60:
                         descarregou = agora
                     if not motivo and self._entra():
                         if dito:
                             diz("chegou a vez, começando")
+                        return
+                elif not motivo and rodando and not juntos and agora - olhou >= pausa and curto_perto_de(
+                        rodando, next(t for t in fila if t["id"] == self.id), hist, agora):
+                    olhou = agora
+                    if self._pega_carona():
+                        diz(f"rodando junto com {rodando['nome']}, que ainda demora")
                         return
                 with tx() as con:
                     muda(con, self.id, motivo=motivo)
@@ -121,7 +143,7 @@ class vez:
                     diz(f"trabalho {self.id}, {onde}º da fila"
                          + (f"; rodando agora: {rodando['nome']}" if rodando else "")
                          + (f"; esperando: {motivo}" if motivo else f"; começa em {duracao(comeca)}"))
-                time.sleep(pausa)
+                time.sleep(pausa if onde > 1 else min(pausa, 0.5))
         except BaseException:
             self._sai("cancelado")
             raise
@@ -134,8 +156,47 @@ class vez:
                 return False
             muda(con, self.id, estado="rodando", comecou=fila[0]["comecou"] or agora, trecho=agora, unidade=agora,
                   frente=0, motivo=None)
-        os.environ[VAR] = str(self.id)
+        self._comeca()
         return True
+
+    def _pega_carona(self):
+        """Roda já, junto com o da vez, se for curto perto do que falta para ele e a memória der para os dois."""
+        p = None if self.usa_voicestudio else placa()
+        if not p:
+            return False
+        agora = time.time()
+        with tx() as con:
+            rodando, fila, hist = le(con, agora)
+            if jogo_ligado(con) or not rodando or de_carona(con):
+                return False
+            dele = precisa(con, rodando)
+            if not dele:  # sem saber quanto o outro ocupa, não arrisca
+                return False
+            t = carona(rodando, fila, hist, agora, p[1] - p[0], _falta_ocupar(dele, rodando), lambda t: precisa(con, t))
+            if not t or t["id"] != self.id:
+                return False
+            muda(con, self.id, estado="carona", comecou=t["comecou"] or agora, trecho=agora, unidade=agora, frente=0, motivo=None)
+        self._comeca()
+        return True
+
+    def _comeca(self):
+        os.environ[VAR] = str(self.id)
+        if not self._mede and not self.usa_voicestudio:  # a memória do Voice Studio é de outro processo
+            self._mede = threading.Event()
+            threading.Thread(target=self._mede_pico, daemon=True).start()
+
+    def _mede_pico(self):
+        """Anota o máximo de memória que o trabalho usou, para os próximos parecidos."""
+        pico = 0
+        while not self._mede.wait(1):
+            try:
+                mb = vram_da_familia(self.pid)
+                if mb > pico + 50 and mb > 300:  # abaixo disso é só a janela, ou o modelo está em outro programa
+                    pico = mb
+                    with tx() as con:
+                        muda(con, self.id, pico=round(pico))
+            except Exception:  # medir nunca derruba o trabalho
+                pass
 
     def progresso(self, n=1):
         """Marca mais n unidades prontas."""
@@ -204,6 +265,7 @@ def roda(comando, **opcoes):
         if v.id is not None:  # o dono passa a ser o comando: se este processo for morto, a vez continua com quem usa a placa
             nasceu = criado(p.pid)
             if nasceu:
+                v.pid = p.pid
                 with tx() as con:
                     muda(con, v.id, pid=p.pid, criado=nasceu)
         try:

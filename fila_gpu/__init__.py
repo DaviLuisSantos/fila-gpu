@@ -11,7 +11,7 @@
 Sem servidor: o estado fica num SQLite e quem espera confere a vez a cada 2 s. Só biblioteca padrão."""
 
 __all__ = ["vez", "Cancelado"]
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 
 def __getattr__(nome):  # só carrega quando alguém pede: a trava roda a cada comando e não precisa da fila

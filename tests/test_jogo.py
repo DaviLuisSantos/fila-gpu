@@ -89,6 +89,19 @@ class Jogo(ComProcessos):
         jogo.desliga()
         self.fecha()
 
+    def test_jogo_congela_tambem_quem_esta_de_carona(self):
+        self.solta("with vez('longo', minutos=30, vram=5000, cede=False):\n    nota('longo')\n    time.sleep(5)\n")
+        self.ate(lambda: self.linhas() == ["longo"])
+        self.solta("with vez('curto', minutos=1, vram=3000):\n    for i in range(20): nota('c'); time.sleep(0.1)\n")
+        self.ate(lambda: "c" in self.linhas())
+        self.joga()
+        n = len(self.linhas())
+        time.sleep(1)
+        self.assertEqual(len(self.linhas()), n)
+        jogo.desliga()
+        self.fecha()
+        self.assertEqual(self.linhas().count("c"), 20)
+
     def test_jogo_religado_no_meio_do_congelamento_nao_perde_a_conta(self):
         p = self.solta("while True:\n    nota('a'); time.sleep(0.05)\n")
         self.ate(lambda: self.linhas())

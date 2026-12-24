@@ -10,6 +10,7 @@ from pathlib import Path
 RAIZ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RAIZ))
 os.environ.update(FILA_GPU_VOICESTUDIO="nenhum", FILA_GPU_PAUSA="0.1", FILA_GPU_GRACA="3",
+                  FILA_GPU_PLACA="2000,12000,0",  # 10 GB livres
                   FILA_GPU_FORA="nenhum",  # o modo jogo dos testes não toca em processo de verdade
                   FILA_GPU_CONFIG=str(Path(__file__).with_name("config.json")))
 for sobra in ("FILA_GPU_VEZ", "GPU_PRIORIDADE"):

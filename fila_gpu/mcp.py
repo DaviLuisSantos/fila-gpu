@@ -10,6 +10,7 @@ from .escalonador import NIVEIS
 INSTRUCOES = """Fila única da placa de vídeo desta máquina, compartilhada por todas as sessões do Claude.
 Antes de qualquer trabalho pesado na GPU (voz, vídeo, imagem, treino, Whisper na GPU, modelo local), veja gpu_status e diga ao usuário quem está rodando e quanto falta. Dois trabalhos juntos que não cabem na placa ficam muito mais lentos que um depois do outro.
 Para rodar: gpu run --nome "..." --min <estimativa> [--prioridade baixa|normal|alta|urgente] [--frente] [--vram <MB>] -- <programa> <argumentos>, em segundo plano. Ele entra na fila, espera a vez e começa sozinho; não espere em laço e não peça autorização para usar a fila.
+Diga --min e --vram perto do real: um trabalho curto que cabe na memória roda junto com um longo, sem esperar. O gpu_status mostra quanto os últimos usaram.
 --frente: próximo da fila, sem interromper quem roda. urgente: também toma a vez no próximo intervalo de quem aceita ceder.
 Só mude, fure ou cancele trabalho de outra sessão se o usuário pedir.
 Modo jogo (gpu jogo / gpu volta, ou gpu_jogo): o usuário quer a placa livre para jogar. Ligue quando ele disser que vai jogar e desligue só quando ele disser que terminou. Ligado, os trabalhos continuam entrando na fila e começam sozinhos depois; avise e não contorne."""

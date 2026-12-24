@@ -34,8 +34,9 @@ Um depois do outro termina antes de todos juntos. A fila faz isso sem ninguém p
 - **Um trabalho por vez**, visível de qualquer terminal, script ou sessão do Claude, com quanto falta e quando o seu começa.
 - **O mais curto passa na frente**, inclusive de quem já está rodando, se ele souber dar a vez. A conta inclui o tempo de
   recarregar o modelo, então a troca só acontece quando compensa.
+- **Carona**: um trabalho curto que cabe na memória roda junto com um longo, em vez de esperar por ele.
 - **Prioridades** (`baixa`, `normal`, `alta`, `urgente`), furar a fila e envelhecimento: ninguém espera para sempre.
-- **Estimativas que aprendem** com o ritmo do próprio trabalho e com os anteriores do mesmo tipo.
+- **Estimativas que aprendem** com o ritmo do próprio trabalho e com os anteriores parecidos, em tempo e em memória.
 - **O Claude usa sozinho.** Um hook lê o comando antes de rodar. Se ele carrega um modelo na placa por fora da fila, o comando é
   barrado e o Claude recebe de volta o jeito certo.
 - **Modo jogo**: `gpu jogo` libera a placa, `gpu volta` faz tudo continuar de onde parou.
@@ -82,7 +83,7 @@ Opções do `gpu run`:
 | Opção | Para quê |
 |---|---|
 | `--min 40` | duração estimada; sem ela o trabalho vai para trás dos que têm |
-| `--vram 7000` | MB livres necessários para começar (padrão 5000; 0 não confere) |
+| `--vram 7000` | MB livres necessários para começar (padrão 5000; 0 não confere e não pega carona). O `gpu status` mostra quanto os últimos usaram |
 | `--prioridade alta` | nível inicial (também pela variável `GPU_PRIORIDADE`) |
 | `--frente` | entra como o próximo |
 | `--tipo treino` | nome comum a trabalhos parecidos; a duração passa a sair do histórico deles |
@@ -149,7 +150,28 @@ dele mesmo contando a recarga do modelo. Depois ele volta de onde parou.
 
 - A cada 30 min de espera o trabalho sobe um nível, até `alta`. Só `urgente` continua acima.
 - Um trabalho dá a vez no máximo 3 vezes para outros da mesma prioridade, e nunca se o que falta é menor que a recarga.
-- A duração sai do ritmo medido no próprio trabalho; sem ele, da mediana dos últimos 10 do mesmo tipo; sem ela, do `--min`.
+- A duração sai do ritmo medido no próprio trabalho; sem ele, da mediana dos últimos 10 do mesmo tipo, ou do
+  mesmo nome depois de 3 vezes; sem ela, do `--min`.
+
+### Carona
+
+Dois trabalhos juntos não rendem mais que um depois do outro, mesmo cabendo na memória. Medido numa RTX 2060 de 12 GB, somando a
+velocidade dos dois (1,00 = igual a revezar):
+
+| Par | Velocidade de cada um | Soma |
+|---|---|---|
+| Whisper turbo + Whisper small | 53% e 42% | 0,95 |
+| Whisper turbo + convoluções em PyTorch | 57% e 41% | 0,99 |
+| convoluções + convoluções | 35% e 36% | 0,71 |
+
+Por isso a regra continua sendo um por vez, com uma exceção: não faz sentido um teste de 20 s esperar 10 min. Ele roda junto se
+
+- dura no máximo 5 min e um terço do que falta para o outro;
+- cabe na memória com 1 GB de folga, já descontado o que o outro ainda pode pedir;
+- não é menos importante que quem roda nem que o próximo da fila.
+
+Só um pega carona por vez. Numa simulação com 56 trabalhos reais sorteados, chegando um a cada 220 s em média, as mudanças da
+versão 1.1 baixaram a espera mediana de 123 s para cerca de 35 s e a média em 21%.
 
 ## Configuração
 
@@ -165,6 +187,8 @@ Opcional. Copie `config.exemplo.json` para `config.json` e deixe só o que usar:
 ## Limites
 
 - Uma placa só, e só no Windows.
+- Memória reservada é a que o trabalho pediu ou a maior que os parecidos já usaram. Se um trabalho novo pedir menos do que usa, a
+  carona dele pode estourar a placa.
 - `gpu run` não pausa no meio para outro trabalho passar: o comando roda inteiro (o modo jogo congela).
 - O hook não vê GPU usada por dentro de `npm run` ou de um programa que chama outro. Nesses, use `gpu run` ou ponha `vez` no script.
 - O que você abre na mão, como o ComfyUI, aparece no `gpu status` como "fora da fila", mas só é parado pelo modo jogo.

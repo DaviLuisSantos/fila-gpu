@@ -1,13 +1,13 @@
 """A fila com processos de verdade disputando a vez."""
 import os
-import shutil
 import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 from apoio import RAIZ, ComProcessos
-from fila_gpu import banco, consulta, turno
+from fila_gpu import banco, consulta, turno, voicestudio
 
 
 class Fila(ComProcessos):
@@ -95,7 +95,61 @@ class Fila(ComProcessos):
         self.assertEqual(consulta.status()["rodando"]["nome"], "x")
         self.ate(lambda: consulta.status()["rodando"] is None)
 
-    @unittest.skipUnless(shutil.which("nvidia-smi"), "sem placa NVIDIA")
+    def test_curto_pega_carona_so_se_couber(self):
+        self.solta("with vez('longo', minutos=30, vram=5000, cede=False):\n    nota('longo')\n    time.sleep(4)\n    nota('fim-longo')\n")
+        self.ate(lambda: self.linhas() == ["longo"])
+        self.solta("with vez('gordo', minutos=1, vram=4500): nota('gordo')\n")
+        self.solta("import subprocess\nwith vez('curto', minutos=1, vram=3000):\n    nota('curto')\n    time.sleep(1.5)\n"
+                   f"    subprocess.run([sys.executable, r'{RAIZ / 'gpu.py'}', 'run', '--nome', 'filho', '--', sys.executable, '-c', 'pass'], check=True, timeout=15)\n"
+                   "    nota('fim-curto')\n")
+        self.ate(lambda: "curto" in self.linhas())
+        s = consulta.status()
+        self.assertEqual((s["rodando"]["nome"], [t["nome"] for t in s["de_carona"]], [t["nome"] for t in s["fila"]]), ("longo", ["curto"], ["gordo"]))
+        self.assertIn("Junto, por ser curto: #3 curto", consulta.texto(s))
+        self.fecha()
+        self.assertEqual(self.linhas(), ["longo", "curto", "fim-curto", "fim-longo", "gordo"])
+
+    def test_o_proximo_espera_a_carona_se_a_memoria_nao_der(self):
+        self.solta("with vez('longo', minutos=30, vram=5000, cede=False):\n    nota('longo')\n    time.sleep(1.5)\n    nota('fim-longo')\n")
+        self.ate(lambda: self.linhas() == ["longo"])
+        self.solta("with vez('curto', minutos=1, vram=3000):\n    nota('curto')\n    time.sleep(3)\n    nota('fim-curto')\n")
+        self.ate(lambda: "curto" in self.linhas())
+        self.solta("with vez('grande', minutos=20, vram=8000): nota('grande')\n")
+        self.solta("with vez('sem-conta', minutos=30): nota('sem-conta')\n")
+        self.fecha()
+        self.assertEqual(self.linhas(), ["longo", "curto", "fim-longo", "fim-curto", "grande", "sem-conta"])
+
+    def test_mede_o_pico_e_passa_a_reservar_o_que_foi_usado(self):
+        with mock.patch.object(turno, "vram_da_familia", lambda pid: 6100), turno.vez("guloso", vram=2000):
+            time.sleep(1.5)
+        s = consulta.status()
+        self.assertIn("usou até 6.0 GB e pediu 2.0", consulta.texto(s))
+        with banco.tx() as con:
+            self.assertEqual(banco.precisa(con, dict(nome="guloso", tipo=None, vram=2000)), 6100)
+            self.assertEqual(banco.precisa(con, dict(nome="outro", tipo=None, vram=2000)), 2000)
+
+    def test_nome_repetido_corrige_a_estimativa_depois_de_3_vezes(self):
+        for n in range(3):
+            with banco.tx() as con:
+                self.assertEqual(banco.le(con, time.time())[2], {})
+            with turno.vez("repetido", minutos=60):
+                pass
+        with banco.tx() as con:
+            self.assertLess(banco.le(con, time.time())[2]["nome:repetido"], 1)
+
+    def test_banco_da_versao_anterior_ganha_a_coluna_nova(self):
+        with banco.tx() as con:
+            con.execute("ALTER TABLE trabalhos DROP COLUMN pico")
+        with turno.vez("novo"):
+            pass
+        self.assertEqual(consulta.status()["ultimos"][0]["pico_mb"], None)
+
+    def test_voice_studio_fechado_nao_atrasa_quem_comeca(self):
+        with mock.patch.object(voicestudio, "URL", "http://127.0.0.1:9"):
+            t0 = time.time()
+            self.assertFalse(voicestudio.gerando())
+            self.assertLess(time.time() - t0, 1)
+
     def test_falta_de_memoria_segura_e_mostra_o_motivo(self):
         self.solta("with vez('grande', vram=10**7): nota('nunca')\n")
         self.ate(lambda: consulta.status()["fila"] and consulta.status()["fila"][0]["motivo"])

@@ -7,7 +7,7 @@ import sys
 import time
 
 from . import voicestudio
-from .banco import arquivo, jogo_ligado, le, muda, tx
+from .banco import arquivo, de_carona, jogo_ligado, le, muda, tx
 from .comum import RAIZ, SEM_JANELA, diz, duracao
 from .consulta import status
 from .placa import criado, de_fora, familia, processos, suspende
@@ -58,17 +58,17 @@ def congela(pids, desde):
 def aperta():
     """Uma passada do modo jogo: tira da placa quem ainda usa. Devolve quem falta sair, ou None se o modo está desligado."""
     with tx() as con:
-        desde, rodando = jogo_ligado(con), le(con, time.time())[0]
+        desde, rodando, juntos = jogo_ligado(con), le(con, time.time())[0], de_carona(con)
         parados = {p for p, c in con.execute("SELECT pid, criado FROM congelados") if criado(p) == c}
     if not desde:
         return None
     voicestudio.descarrega()
-    acabou, alvos, falta = time.time() - desde > GRACA, set(), []
+    acabou, alvos, falta = time.time() - desde > GRACA, set().union(*(familia(t["pid"]) for t in juntos)), []
     if rodando and rodando["pid"] not in parados and rodando["cede"] and not acabou:
         falta.append(rodando["nome"])
     elif rodando:
         alvos |= familia(rodando["pid"])
-    for nome, pid, _ in [] if os.environ.get("FILA_GPU_FORA") == "nenhum" else de_fora(rodando and rodando["pid"]):
+    for nome, pid, _ in [] if os.environ.get("FILA_GPU_FORA") == "nenhum" else de_fora([t["pid"] for t in [rodando, *juntos] if t]):
         if pid in parados or not DE_MODELO.match(nome.split(" (")[0]):
             continue
         if "VoiceStudio" in nome and not acabou:

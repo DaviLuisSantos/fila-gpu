@@ -62,6 +62,24 @@ class Escalonador(unittest.TestCase):
         p = [(x["id"], c, e) for x, c, e in escalonador.previsao(roda, fila, {}, AGORA)]
         self.assertEqual(p, [(3, 360, 840), (2, 840, 2040), (4, 2040, None), (5, None, None)])
 
+    def test_carona_so_para_curto_que_cabe_e_nao_e_menos_importante(self):
+        def quem(*fila, roda={}, livre=6000, falta_ocupar=0):
+            longo = t(1, **dict(dict(estado="rodando", minutos=30, cede=0), **roda))
+            r = escalonador.carona(longo, list(fila), {}, AGORA, livre, falta_ocupar, lambda x: x["vram"])
+            return r and r["id"]
+        curto = t(3, minutos=2, vram=2000)
+        self.assertEqual(quem(curto), 3)
+        self.assertEqual(quem(t(2, minutos=1, vram=5500), curto), 3)              # o primeiro não cabe, o segundo sim
+        self.assertIsNone(quem(curto, falta_ocupar=3500))                         # o longo ainda vai ocupar
+        self.assertIsNone(quem(curto, livre=2900))                                # sem folga
+        self.assertIsNone(quem(curto, roda=dict(minutos=5)))                      # falta pouco: espera
+        self.assertIsNone(quem(t(3, minutos=6, vram=2000), roda=dict(minutos=600)))  # longo demais para rodar junto
+        self.assertIsNone(quem(t(3, minutos=None, vram=2000)))
+        self.assertIsNone(quem(t(3, minutos=2, vram=0)))
+        self.assertIsNone(quem(t(3, minutos=2, vram=2000, prioridade=0)))         # menos importante que quem roda
+        self.assertIsNone(quem(t(2, minutos=20, vram=9000, prioridade=2), curto))  # nem que o próximo
+        self.assertIsNone(quem(curto, roda=dict(cede=1, custo=30)))               # vai receber a placa inteira
+
 
 if __name__ == "__main__":
     unittest.main()

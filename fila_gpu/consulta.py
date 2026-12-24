@@ -1,7 +1,7 @@
 """O que a fila mostra e o que dá para mudar nela."""
 import time
 
-from .banco import jogo_ligado, le, muda, tx
+from .banco import de_carona, jogo_ligado, le, muda, tx
 from .comum import duracao
 from .escalonador import NIVEIS, NOMES, deve_ceder, previsao, resto
 from .placa import de_fora, placa
@@ -11,8 +11,9 @@ def status():
     agora = time.time()
     with tx() as con:
         rodando, fila, hist = le(con, agora)
-        ultimos = [dict(t) for t in con.execute("""SELECT id, nome, estado, gasto, terminou FROM trabalhos
-                   WHERE estado NOT IN ('rodando', 'esperando') ORDER BY terminou DESC LIMIT 5""")]
+        juntos = de_carona(con)
+        ultimos = [dict(t) for t in con.execute("""SELECT id, nome, estado, gasto, terminou, vram, pico FROM trabalhos
+                   WHERE estado NOT IN ('rodando', 'carona', 'esperando') ORDER BY terminou DESC LIMIT 5""")]
         desde, gelo = jogo_ligado(con), [dict(c) for c in con.execute("SELECT * FROM congelados")]
     p = placa()
 
@@ -31,12 +32,13 @@ def status():
     return dict(
         jogo=desde and dict(ha_s=round(agora - desde), congelados=[f"{c['nome']} (PID {c['pid']})" for c in gelo]),
         placa=p and dict(usada_mb=p[0], total_mb=p[1], uso_pct=p[2]), rodando=r,
+        de_carona=[dict(base(t), rodando_ha_s=round(agora - t["trecho"])) for t in juntos],
         fila=[dict(base(t), espera_ha_s=round(agora - t["chegou"]), motivo=t["motivo"],
                    comeca_em_s=None if c is None else round(c), termina_em_s=None if f is None else round(f))
               for t, c, f in previstos if t["estado"] == "esperando" and not (rodando and t["id"] == rodando["id"])],
-        fora_da_fila=[dict(nome=n, pid=pid, mb=mb) for n, pid, mb in de_fora(rodando and rodando["pid"])],
+        fora_da_fila=[dict(nome=n, pid=pid, mb=mb) for n, pid, mb in de_fora([t["pid"] for t in [rodando, *juntos] if t])],
         ultimos=[dict(id=t["id"], nome=t["nome"], estado=t["estado"], durou_s=round(t["gasto"]),
-                      ha_s=round(agora - t["terminou"])) for t in ultimos])
+                      ha_s=round(agora - t["terminou"]), pediu_mb=t["vram"], pico_mb=t["pico"]) for t in ultimos])
 
 
 def texto(s):
@@ -58,6 +60,8 @@ def texto(s):
                       + (f"; no próximo intervalo dá a vez para #{r['vai_ceder_para']}" if r["vai_ceder_para"] else ""))
     else:
         linhas.append("Rodando: nada da fila")
+    for t in s["de_carona"]:
+        linhas.append(f"Junto, por ser curto: {nome(t)}, há {duracao(t['rodando_ha_s'])}")
     for i, t in enumerate(s["fila"], 1):
         quando = f"esperando: {t['motivo']}" if t["motivo"] else f"começa em {duracao(t['comeca_em_s'])}, termina em {duracao(t['termina_em_s'])}"
         linhas.append(f"{i}º: {nome(t)}, {quando}")
@@ -66,7 +70,9 @@ def texto(s):
     for f in s["fora_da_fila"]:
         linhas.append(f"Fora da fila: {f['nome']}, PID {f['pid']}, {f['mb'] / 1024:.1f} GB")
     for t in s["ultimos"]:
-        linhas.append(f"Antes: #{t['id']} {t['nome']}, {t['estado']}, durou {duracao(t['durou_s'])}, há {duracao(t['ha_s'])}")
+        linhas.append(f"Antes: #{t['id']} {t['nome']}, {t['estado']}, durou {duracao(t['durou_s'])}, há {duracao(t['ha_s'])}"
+                      + (f"; usou até {t['pico_mb'] / 1024:.1f} GB" + (f" e pediu {t['pediu_mb'] / 1024:.1f}" if t["pediu_mb"] else "")
+                         if t["pico_mb"] else ""))
     return "\n".join(linhas)
 
 
@@ -75,12 +81,12 @@ def ajusta(id_, acao, prioridade=None):
     with tx() as con:
         rodando, _, _ = le(con, time.time())
         t = con.execute("SELECT * FROM trabalhos WHERE id=?", (id_,)).fetchone()
-        if not t or t["estado"] not in ("esperando", "rodando"):
+        if not t or t["estado"] not in ("esperando", "rodando", "carona"):
             raise ValueError(f"o trabalho {id_} não está na fila")
         if acao == "prioridade":
             muda(con, id_, prioridade=NIVEIS[prioridade])
             return f"#{id_} {t['nome']}: prioridade {prioridade}"
-        if t["estado"] == "rodando":
+        if t["estado"] != "esperando":
             raise ValueError(f"o trabalho {id_} já está rodando; " + ("ele não entra na frente de ninguém" if acao == "frente"
                              else "para interromper, encerre o programa dele"))
         if acao == "frente":

@@ -1,5 +1,6 @@
 """Windows e placa de vídeo: processos, memória por processo, congelar e soltar."""
 import ctypes
+import os
 import subprocess
 from ctypes import wintypes
 
@@ -121,10 +122,16 @@ def vram_por_processo():
         pdh.PdhCloseQuery(consulta)
 
 
-def de_fora(raiz=None, minimo=1000):
-    """[(nome, pid, MB)] de quem usa a placa sem ser o trabalho da vez. O dwm (janelas do Windows) não conta."""
+def vram_da_familia(raiz):
+    """MB na placa do processo e dos descendentes."""
+    uso = vram_por_processo()
+    return sum(uso.get(p, 0) for p in familia(raiz))
+
+
+def de_fora(raizes=(), minimo=1000):
+    """[(nome, pid, MB)] de quem usa a placa sem ser trabalho da fila. O dwm (janelas do Windows) não conta."""
     try:
-        procs, dentro = processos(), familia(raiz) if raiz else set()
+        procs, dentro = processos(), set().union(*map(familia, raizes))
         saida = []
         for pid, mb in vram_por_processo().items():
             if mb >= minimo and pid in procs and pid not in dentro and procs[pid][1].lower() != "dwm.exe":
@@ -138,6 +145,8 @@ def de_fora(raiz=None, minimo=1000):
 
 def placa():
     """(MB usados, MB totais, % de uso) ou None."""
+    if os.environ.get("FILA_GPU_PLACA"):  # placa de mentira dos testes
+        return tuple(map(int, os.environ["FILA_GPU_PLACA"].split(",")))
     try:
         r = subprocess.run(["nvidia-smi", "--query-gpu=memory.used,memory.total,utilization.gpu", "--format=csv,noheader,nounits"],
                            capture_output=True, text=True, timeout=20, creationflags=SEM_JANELA)
