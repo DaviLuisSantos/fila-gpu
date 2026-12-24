@@ -18,29 +18,41 @@ VIGIA_A_CADA = 5
 DE_MODELO = re.compile(r"^(python[\d.]*w?|llama-.*|ollama.*|koboldcpp.*)\.exe$", re.I)
 
 
-def congela(pids):
-    """Suspende os processos e anota quais foram, para soltar depois."""
-    novos = [(p, criado(p), (processos().get(p) or (0, "?"))[1]) for p in pids]
-    novos = [n for n in novos if n[1]]
+def congela(pids, desde):
+    """Suspende os processos e anota quais foram, para soltar depois. Uma anotação vale exatamente uma suspensão.
+
+    `desde` identifica o modo jogo que pediu: se o usuário desligou e ligou outro no meio, este não mexe em mais nada."""
+    nomes = processos()
+    novos = [(p, criado(p), nomes.get(p, (0, "?"))[1]) for p in pids]
     for _ in range(5):
         with tx() as con:  # anota antes: se este processo morrer no meio, "gpu volta" ainda solta todos
-            if not novos or not jogo_ligado(con):
+            if jogo_ligado(con) != desde:
                 return
+            ja = {tuple(c) for c in con.execute("SELECT pid, criado FROM congelados")}  # a vigia pode ter chegado antes
+            novos = [n for n in novos if n[1] and n[:2] not in ja]
             con.executemany("INSERT INTO congelados (pid, criado, nome, desde) VALUES (?, ?, ?, ?)", [(*n, time.time()) for n in novos])
+        if not novos:
+            return
         with tx(so_tranca=True) as con:  # com a transação na mão, nenhum deles é parado no meio de uma gravação na fila
-            if not jogo_ligado(con):
+            if jogo_ligado(con) != desde:
                 return
             for n in novos:
                 suspende(n[0])
         try:
             with tx(3) as con:
-                con.executemany("UPDATE congelados SET parado=1 WHERE pid=?", [n[:1] for n in novos])
+                if jogo_ligado(con) == desde:
+                    con.executemany("UPDATE congelados SET parado=1 WHERE pid=?", [n[:1] for n in novos])
             return
         except sqlite3.OperationalError:  # um deles parou segurando a leitura do banco: solta e tenta de novo
-            for n in novos:
-                suspende(n[0], False)
+            with tx(so_tranca=True) as con:
+                if jogo_ligado(con) != desde:
+                    return
+                for n in novos:
+                    suspende(n[0], False)
             with tx() as con:
-                con.executemany("DELETE FROM congelados WHERE pid=? AND parado=0", [n[:1] for n in novos])
+                if jogo_ligado(con) != desde:
+                    return
+                con.executemany("DELETE FROM congelados WHERE pid=?", [n[:1] for n in novos])
 
 
 def aperta():
@@ -63,7 +75,7 @@ def aperta():
             falta.append("Voice Studio")
         else:
             alvos.add(pid)
-    congela(alvos - parados - {os.getpid()})
+    congela(alvos - parados - {os.getpid()}, desde)
     return falta
 
 

@@ -139,17 +139,13 @@ Se o código não chama `ceder()`, passe `cede=False`: ele roda inteiro, e o mod
 
 ## Quem passa primeiro
 
-```mermaid
-flowchart LR
-    A[Chega um trabalho] --> B{Placa livre e<br>memória suficiente?}
-    B -- sim --> R[Roda]
-    B -- não --> F["Fila, em ordem:<br>1. posto na frente<br>2. maior prioridade<br>3. mais curto<br>4. chegou antes"]
-    F --> C{Entre uma parte e outra:<br>o primeiro da fila é mais urgente,<br>ou termina antes mesmo<br>contando a recarga?}
-    C -- sim --> T[Quem roda dá a vez<br>e volta depois]
-    C -- não --> E[Espera acabar]
-    T --> R
-    E --> R
-```
+1. Quem foi posto na `frente`.
+2. A maior prioridade.
+3. O mais curto.
+4. Quem chegou antes.
+
+Quem está rodando e sabe ceder dá a vez, entre uma parte e outra, quando o primeiro da fila é mais urgente ou terminaria antes
+dele mesmo contando a recarga do modelo. Depois ele volta de onde parou.
 
 - A cada 30 min de espera o trabalho sobe um nível, até `alta`. Só `urgente` continua acima.
 - Um trabalho dá a vez no máximo 3 vezes para outros da mesma prioridade, e nunca se o que falta é menor que a recarga.

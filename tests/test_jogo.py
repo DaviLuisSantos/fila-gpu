@@ -89,6 +89,35 @@ class Jogo(ComProcessos):
         jogo.desliga()
         self.fecha()
 
+    def test_jogo_religado_no_meio_do_congelamento_nao_perde_a_conta(self):
+        p = self.solta("while True:\n    nota('a'); time.sleep(0.05)\n")
+        self.ate(lambda: self.linhas())
+        paradas, de_verdade, tx = [], jogo.suspende, jogo.tx
+
+        def religa(*a, **k):  # entre anotar e congelar, o usuário desliga e liga de novo
+            if k.get("so_tranca") and not paradas:
+                paradas.append(0)
+                jogo.desliga()
+                with tx() as con:
+                    con.execute("INSERT INTO jogo VALUES (?)", (time.time(),))
+            return tx(*a, **k)
+
+        def suspende(pid, sim=True):
+            paradas.append(1 if sim else -1)
+            de_verdade(pid, sim)
+
+        self.addCleanup(lambda: [de_verdade(p.pid, False) for _ in range(3)])
+        fora = [("python.exe", p.pid, 4000)]
+        with mock.patch.dict(os.environ, FILA_GPU_FORA=""), mock.patch.object(jogo, "de_fora", lambda *a: fora), \
+                mock.patch.object(jogo.subprocess, "Popen"), mock.patch.object(jogo, "tx", religa), mock.patch.object(jogo, "suspende", suspende):
+            self.joga()
+            jogo.aperta()
+            self.assertEqual(paradas.count(1), 1)  # suspender duas vezes exigiria soltar duas
+            jogo.desliga()
+        n = len(self.linhas())
+        self.ate(lambda: len(self.linhas()) > n + 3)
+        p.kill(), p.wait(), p.stderr.close()
+
     def test_jogo_nao_trava_o_banco_com_quem_grava_sem_parar(self):
         self.solta("with vez('grava', unidades=10**6, cede=False) as v:\n    fim = time.time() + 6\n    while time.time() < fim: v.progresso()\n")
         self.ate(lambda: consulta.status()["rodando"])
