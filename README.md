@@ -70,6 +70,7 @@ Não mova a pasta depois de instalar: a fila mora nela. Se mover, rode `instalar
 
 ```text
 gpu status                                     o que roda, quanto falta, quem espera
+gpu icone                                      ícone na bandeja; dois cliques abrem a fila numa janela
 gpu run --nome "Treino X" --min 40 -- comando  entra na fila, espera e roda
 gpu frente 12                                  o trabalho 12 vira o próximo, sem interromper o atual
 gpu prioridade 12 urgente                      baixa, normal, alta ou urgente
@@ -90,6 +91,19 @@ Opções do `gpu run`:
 | `--voicestudio` | o comando usa o Voice Studio, então não descarrega o modelo dele |
 
 `gpu run` devolve o código de saída do comando. Um processo filho de quem já tem a vez não entra na fila de novo.
+
+### Ícone na bandeja
+
+`gpu icone` põe um ícone ao lado do relógio. O terminal pode ser fechado depois.
+
+- O número é quantos trabalhos esperam. Verde: tem trabalho rodando; cinza: nada rodando; laranja: modo jogo; vermelho: algum
+  parece travado.
+- O mouse parado em cima mostra o que roda e quanto falta.
+- Dois cliques abrem uma janela com o mesmo que o `gpu status`, atualizada a cada 3 s. Fechar a janela não tira o ícone.
+- Botão direito: Abrir e Sair.
+
+O Windows costuma esconder ícones novos na setinha `^`; arraste para a barra se quiser vê-lo sempre. Rodar `gpu icone` de novo só
+abre a janela. O ícone não entra na fila nem usa a placa, e não volta sozinho quando o computador reinicia.
 
 ### No Claude Code
 
@@ -211,6 +225,7 @@ fila_gpu/
   jogo.py               modo jogo
   placa.py              Windows e NVIDIA: processos, memória por processo, congelar
   consulta.py           status, frente, prioridade, cancelar
+  icone.py              o ícone da bandeja e a janela
   trava.py              o hook do Claude Code
   mcp.py  cli.py        as duas portas de entrada
   instalar.py           atalho, hook, regra e MCP

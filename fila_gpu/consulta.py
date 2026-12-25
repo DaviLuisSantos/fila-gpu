@@ -7,7 +7,8 @@ from .escalonador import NIVEIS, NOMES, deve_ceder, previsao, resto
 from .placa import de_fora, placa
 
 
-def status():
+def status(ver_placa=True):
+    """Tudo o que a fila sabe. ver_placa=False pula o que é medido na placa (memória, uso e quem está fora da fila)."""
     agora = time.time()
     with tx() as con:
         rodando, fila, hist = le(con, agora)
@@ -15,7 +16,7 @@ def status():
         ultimos = [dict(t) for t in con.execute("""SELECT id, nome, estado, gasto, terminou, vram, pico FROM trabalhos
                    WHERE estado NOT IN ('rodando', 'carona', 'travado', 'esperando') ORDER BY terminou DESC LIMIT 5""")]
         desde, gelo = jogo_ligado(con), [dict(c) for c in con.execute("SELECT * FROM congelados")]
-    p = placa()
+    p = placa() if ver_placa else None
 
     def base(t):
         return dict(id=t["id"], nome=t["nome"], prioridade=NOMES[t["prioridade"]], unidades=t["unidades"], feitas=t["feitas"],
@@ -38,48 +39,54 @@ def status():
         fila=[dict(base(t), espera_ha_s=round(agora - t["chegou"]), motivo=t["motivo"],
                    comeca_em_s=None if c is None else round(c), termina_em_s=None if f is None else round(f))
               for t, c, f in previstos if t["estado"] == "esperando" and not (rodando and t["id"] == rodando["id"])],
-        fora_da_fila=[dict(nome=n, pid=pid, mb=mb) for n, pid, mb in de_fora([t["pid"] for t in [rodando, *juntos, *presos] if t])],
+        fora_da_fila=[dict(nome=n, pid=pid, mb=mb) for n, pid, mb in
+                      (de_fora([t["pid"] for t in [rodando, *juntos, *presos] if t]) if ver_placa else [])],
         ultimos=[dict(id=t["id"], nome=t["nome"], estado=t["estado"], durou_s=round(t["gasto"]),
                       ha_s=round(agora - t["terminou"]), pediu_mb=t["vram"], pico_mb=t["pico"]) for t in ultimos])
 
 
 def texto(s):
+    return "\n".join(linha for _, linha in partes(s))
+
+
+def partes(s):
+    """[(assunto, linha)] do status, para quem quer mostrar cada assunto de um jeito."""
     linhas, r = [], s["rodando"]
     if s["jogo"]:
-        linhas.append(f"MODO JOGO ligado há {duracao(s['jogo']['ha_s'])}: nada entra na placa até o usuário mandar gpu volta"
-                      + (f". Congelados: {', '.join(s['jogo']['congelados'])}" if s["jogo"]["congelados"] else ""))
+        linhas.append(("jogo", f"MODO JOGO ligado há {duracao(s['jogo']['ha_s'])}: nada entra na placa até o usuário mandar gpu volta"
+                      + (f". Congelados: {', '.join(s['jogo']['congelados'])}" if s["jogo"]["congelados"] else "")))
     if s["placa"]:
         p = s["placa"]
-        linhas.append(f"Placa: {p['usada_mb'] / 1024:.1f} de {p['total_mb'] / 1024:.0f} GB, {p['uso_pct']}% de uso")
+        linhas.append(("placa", f"Placa: {p['usada_mb'] / 1024:.1f} de {p['total_mb'] / 1024:.0f} GB, {p['uso_pct']}% de uso"))
 
     def nome(t):
         partes = f", {t['feitas']} de {t['unidades']}" if t["unidades"] > 1 else ""
         return f"#{t['id']} {t['nome']} (prioridade {t['prioridade']}{partes})"
     if r:
         falta = "passou da estimativa" if r["passou_da_estimativa"] else f"faltam {duracao(r['falta_s'])}"
-        linhas.append(f"Rodando: {nome(r)}, há {duracao(r['rodando_ha_s'])}, {falta if r['falta_s'] is not None else 'sem estimativa'}"
+        linhas.append(("rodando", f"Rodando: {nome(r)}, há {duracao(r['rodando_ha_s'])}, {falta if r['falta_s'] is not None else 'sem estimativa'}"
                       + ("; congelado pelo modo jogo" if r["congelado"] else "")
                       + (f"; parado há {duracao(r['parado_ha_s'])}" if r["parado_ha_s"] >= 60 else "")
-                      + (f"; no próximo intervalo dá a vez para #{r['vai_ceder_para']}" if r["vai_ceder_para"] else ""))
+                      + (f"; no próximo intervalo dá a vez para #{r['vai_ceder_para']}" if r["vai_ceder_para"] else "")))
     else:
-        linhas.append("Rodando: nada da fila")
+        linhas.append(("rodando", "Rodando: nada da fila"))
     for t in s["de_carona"]:
-        linhas.append(f"Junto, por ser curto: {nome(t)}, há {duracao(t['rodando_ha_s'])}")
+        linhas.append(("carona", f"Junto, por ser curto: {nome(t)}, há {duracao(t['rodando_ha_s'])}"))
     for t in s["travados"]:
-        linhas.append(f"PARECE TRAVADO: {nome(t)}, parado há {duracao(t['parado_ha_s'])}. A vez passou adiante e o programa continua aberto. "
-                      f"Para encerrar: taskkill /T /F /PID {t['pid']}")
+        linhas.append(("travado", f"PARECE TRAVADO: {nome(t)}, parado há {duracao(t['parado_ha_s'])}. A vez passou adiante e o programa continua aberto. "
+                      f"Para encerrar: taskkill /T /F /PID {t['pid']}"))
     for i, t in enumerate(s["fila"], 1):
         quando = f"esperando: {t['motivo']}" if t["motivo"] else f"começa em {duracao(t['comeca_em_s'])}, termina em {duracao(t['termina_em_s'])}"
-        linhas.append(f"{i}º: {nome(t)}, {quando}")
+        linhas.append(("fila", f"{i}º: {nome(t)}, {quando}"))
     if not s["fila"]:
-        linhas.append("Fila vazia")
+        linhas.append(("fila", "Fila vazia"))
     for f in s["fora_da_fila"]:
-        linhas.append(f"Fora da fila: {f['nome']}, PID {f['pid']}, {f['mb'] / 1024:.1f} GB")
+        linhas.append(("fora", f"Fora da fila: {f['nome']}, PID {f['pid']}, {f['mb'] / 1024:.1f} GB"))
     for t in s["ultimos"]:
-        linhas.append(f"Antes: #{t['id']} {t['nome']}, {t['estado']}, durou {duracao(t['durou_s'])}, há {duracao(t['ha_s'])}"
+        linhas.append(("antes", f"Antes: #{t['id']} {t['nome']}, {t['estado']}, durou {duracao(t['durou_s'])}, há {duracao(t['ha_s'])}"
                       + (f"; usou até {t['pico_mb'] / 1024:.1f} GB" + (f" e pediu {t['pediu_mb'] / 1024:.1f}" if t["pediu_mb"] else "")
-                         if t["pico_mb"] else ""))
-    return "\n".join(linhas)
+                         if t["pico_mb"] else "")))
+    return linhas
 
 
 def ajusta(id_, acao, prioridade=None):

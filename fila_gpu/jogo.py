@@ -1,13 +1,11 @@
 """Modo jogo: tira os modelos da placa e segura a fila até o usuário devolver."""
 import os
 import sqlite3
-import subprocess
-import sys
 import time
 
 from . import voicestudio
 from .banco import arquivo, de_carona, jogo_ligado, le, muda, tx
-from .comum import RAIZ, SEM_JANELA, diz, duracao
+from .comum import diz, duracao, em_segundo_plano
 from .consulta import status
 from .placa import DE_MODELO, criado, de_fora, familia, processos, suspende
 
@@ -88,13 +86,7 @@ def liga():
             diz(f"esperando terminar a parte atual, no máximo {GRACA:.0f} s: {', '.join(falta)}")
             dito = falta
         time.sleep(1)
-    solto = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
-    for saindo in (0x01000000, 0):  # fora do grupo de quem chamou, se der: fechar o terminal não derruba a vigia
-        try:
-            subprocess.Popen([sys.executable, str(RAIZ / "gpu.py"), "vigia"], creationflags=SEM_JANELA | saindo, **solto)
-            break
-        except OSError:
-            pass
+    em_segundo_plano("vigia")
     s = status()
     livre = f" {(s['placa']['total_mb'] - s['placa']['usada_mb']) / 1024:.1f} GB livres." if s["placa"] else ""
     return (f"Modo jogo ligado, pode jogar.{livre} Nada entra na placa até: gpu volta"

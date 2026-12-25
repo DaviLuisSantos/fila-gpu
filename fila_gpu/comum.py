@@ -35,5 +35,16 @@ def duracao(s):
     return f"{m} min" if m < 60 else f"{m // 60} h {m % 60:02d} min"
 
 
+def em_segundo_plano(acao):
+    """Roda `gpu <acao>` sem janela e sem depender de quem chamou."""
+    import subprocess  # só aqui: a trava importa este módulo a cada comando
+    solto = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, cwd=RAIZ)
+    for saindo in (0x01000000, 0):  # fora do grupo de quem chamou, se der: fechar o terminal não derruba o processo
+        try:
+            return subprocess.Popen([sys.executable, str(RAIZ / "gpu.py"), acao], creationflags=SEM_JANELA | saindo, **solto)
+        except OSError:
+            pass
+
+
 def diz(texto):
     print(f"[fila da GPU] {texto}", file=sys.stderr, flush=True)

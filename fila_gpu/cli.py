@@ -37,6 +37,8 @@ def _opcoes():
         a.add_argument("--pasta", default=instalar.PASTA, help="onde fica o atalho; precisa estar no PATH (padrão %(default)s)")
         a.add_argument("--so-atalho", action="store_true", help="não mexe no Claude Code")
     sub.add_parser("mcp", help="servidor MCP das sessões do Claude")
+    sub.add_parser("icone", help="ícone na bandeja do Windows; dois cliques abrem a fila numa janela")
+    sub.add_parser("bandeja")  # uso interno do icone: o processo que fica aberto
     sub.add_parser("vigia")  # uso interno do modo jogo; "trava", o hook, é tratada no gpu.py
     return ap
 
@@ -51,6 +53,9 @@ def main(argv=None):
     if o.acao == "mcp":
         from . import mcp
         return mcp.serve()
+    if o.acao in ("icone", "bandeja"):
+        from . import icone
+        return icone.abre() if o.acao == "icone" else icone.fica()
     if o.acao == "vigia":
         return jogo.vigia()
     if o.acao == "status":

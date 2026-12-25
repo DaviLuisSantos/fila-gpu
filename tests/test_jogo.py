@@ -54,7 +54,7 @@ class Jogo(ComProcessos):
         ps = [self.solta(f"while True:\n    nota('{n}'); time.sleep(0.1)\n") for n in "ab"]
         self.ate(lambda: {"a", "b"} <= set(self.linhas()))
         fora = [("python.exe (WanGP)", ps[0].pid, 4000), ("jogo.exe", ps[1].pid, 6000)]
-        with mock.patch.dict(os.environ, FILA_GPU_FORA=""), mock.patch.object(jogo, "de_fora", lambda *a: fora), mock.patch.object(jogo.subprocess, "Popen"):
+        with mock.patch.dict(os.environ, FILA_GPU_FORA=""), mock.patch.object(jogo, "de_fora", lambda *a: fora), mock.patch.object(jogo, "em_segundo_plano"):
             self.joga()
             jogo.aperta()  # segunda passada não congela de novo: um "volta" solta tudo
         n = self.linhas().count("a")
@@ -122,7 +122,7 @@ class Jogo(ComProcessos):
         self.addCleanup(lambda: [de_verdade(p.pid, False) for _ in range(3)])
         fora = [("python.exe", p.pid, 4000)]
         with mock.patch.dict(os.environ, FILA_GPU_FORA=""), mock.patch.object(jogo, "de_fora", lambda *a: fora), \
-                mock.patch.object(jogo.subprocess, "Popen"), mock.patch.object(jogo, "tx", religa), mock.patch.object(jogo, "suspende", suspende):
+                mock.patch.object(jogo, "em_segundo_plano"), mock.patch.object(jogo, "tx", religa), mock.patch.object(jogo, "suspende", suspende):
             self.joga()
             jogo.aperta()
             self.assertEqual(paradas.count(1), 1)  # suspender duas vezes exigiria soltar duas
