@@ -1,6 +1,5 @@
 """Modo jogo: tira os modelos da placa e segura a fila até o usuário devolver."""
 import os
-import re
 import sqlite3
 import subprocess
 import sys
@@ -10,12 +9,10 @@ from . import voicestudio
 from .banco import arquivo, de_carona, jogo_ligado, le, muda, tx
 from .comum import RAIZ, SEM_JANELA, diz, duracao
 from .consulta import status
-from .placa import criado, de_fora, familia, processos, suspende
+from .placa import DE_MODELO, criado, de_fora, familia, processos, suspende
 
 GRACA = float(os.environ.get("FILA_GPU_GRACA", 45))  # segundos para quem sabe ceder soltar a placa antes de ser congelado
 VIGIA_A_CADA = 5
-# de quem está fora da fila, só congela programa de modelo: nunca o jogo, o navegador ou o Windows
-DE_MODELO = re.compile(r"^(python[\d.]*w?|llama-.*|ollama.*|koboldcpp.*)\.exe$", re.I)
 
 
 def congela(pids, desde):

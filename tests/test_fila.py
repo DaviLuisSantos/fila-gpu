@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 from apoio import RAIZ, ComProcessos
-from fila_gpu import banco, consulta, turno, voicestudio
+from fila_gpu import banco, consulta, travado, turno, voicestudio
 
 
 class Fila(ComProcessos):
@@ -166,6 +166,46 @@ class Fila(ComProcessos):
         self.vivos[0].wait()
         self.vivos.pop(0).stderr.close()
         self.fecha()
+
+    def test_travado_perde_a_vez_e_volta_quando_acorda(self):
+        with mock.patch.dict(os.environ, FILA_GPU_PARADO="1.5"):
+            self.solta("with vez('trava', unidades=2, minutos=0.001) as v:\n    nota('trava')\n    ate('acorda')\n    v.progresso()\n    nota('voltou')\n")
+            self.ate(lambda: self.linhas() == ["trava"])
+            self.solta("with vez('outro', minutos=1, vram=2000):\n    nota('outro')\n    ate('acorda')\n    time.sleep(1)\n    nota('fim-outro')\n")
+            self.ate(lambda: "outro" in self.linhas())
+        s = consulta.status()
+        self.assertEqual((s["rodando"]["nome"], [t["nome"] for t in s["travados"]]), ("outro", ["trava"]))
+        self.assertIn(f"/PID {self.vivos[0].pid}", consulta.texto(s))
+        with open(self.diario, "a") as d:
+            d.write("acorda\n")
+        self.fecha()
+        self.assertEqual(self.linhas(), ["trava", "outro", "acorda", "fim-outro", "voltou"])
+        self.assertEqual([t["estado"] for t in consulta.status()["ultimos"]], ["fim", "fim"])
+
+    def test_atrasado_mas_trabalhando_nao_perde_a_vez(self):
+        with mock.patch.dict(os.environ, FILA_GPU_PARADO="1.5"):
+            self.solta("with vez('lento', minutos=0.001, cede=False):\n    nota('lento')\n    fim = time.time() + 6\n    while time.time() < fim: pass\n    nota('fim-lento')\n")
+            self.ate(lambda: self.linhas() == ["lento"])
+            self.solta("with vez('outro', minutos=1): nota('outro')\n")
+        self.fecha()
+        self.assertEqual(self.linhas(), ["lento", "fim-lento", "outro"])
+
+    def test_parado_enquanto_o_voice_studio_gera_nao_e_travado(self):
+        with turno.vez("voz", minutos=0.001) as v, mock.patch.multiple(travado, MEDE_A_CADA=0.1, LIMITE=0.5, NO_PRAZO=0.5), \
+                mock.patch.object(travado, "esforco", lambda pid: 7):
+            with mock.patch.object(voicestudio, "gerando", lambda: True):
+                for _ in range(10):
+                    time.sleep(0.12)
+                    travado.observa()
+                self.assertEqual(consulta.status()["rodando"]["nome"], "voz")
+            for _ in range(10):
+                time.sleep(0.12)
+                travado.observa()
+            self.assertEqual([t["nome"] for t in consulta.status()["travados"]], ["voz"])
+            with mock.patch.object(travado, "esforco", lambda pid: 99):  # acordou e ninguém está com a vez
+                time.sleep(0.12)
+                travado.observa()
+            self.assertEqual(consulta.status()["rodando"]["id"], v.id)
 
     def test_falta_de_memoria_segura_e_mostra_o_motivo(self):
         self.solta("with vez('grande', vram=10**7): nota('nunca')\n")

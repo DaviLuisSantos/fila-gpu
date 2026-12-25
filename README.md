@@ -41,7 +41,7 @@ Um depois do outro termina antes de todos juntos. A fila faz isso sem ninguém p
   barrado e o Claude recebe de volta o jeito certo.
 - **Modo jogo**: `gpu jogo` libera a placa, `gpu volta` faz tudo continuar de onde parou.
 - **Sem servidor e sem dependências.** Só a biblioteca padrão do Python e um arquivo SQLite. Se um programa morre, a vez dele é
-  liberada sozinha.
+  liberada sozinha; se trava aberto, também.
 
 ## Instalar
 
@@ -151,6 +151,8 @@ dele mesmo contando a recarga do modelo. Depois ele volta de onde parou.
 - Quem não cabe na memória por causa de um programa de fora da fila continua em primeiro, mas não segura quem cabe.
 - A cada 30 min de espera o trabalho sobe um nível, até `alta`. Só `urgente` continua acima.
 - Um trabalho dá a vez no máximo 3 vezes para outros da mesma prioridade, e nunca se o que falta é menor que a recarga.
+- Trabalho travado perde a vez: 5 min parado depois de passar da estimativa, ou 15 min dentro dela. O programa não é morto: aparece no
+  `gpu status` como `PARECE TRAVADO`, com o comando para encerrar. Se acordar e usar `vez`, ele espera a vez voltar e continua.
 - A duração sai do ritmo medido no próprio trabalho; sem ele, da mediana dos últimos 10 do mesmo tipo, ou do
   mesmo nome depois de 3 vezes; sem ela, do `--min`.
 
@@ -192,6 +194,10 @@ Opcional. Copie `config.exemplo.json` para `config.json` e deixe só o que usar:
   carona dele pode estourar a placa.
 - `gpu run` não pausa no meio para outro trabalho passar: o comando roda inteiro (o modo jogo congela).
 - O hook não vê GPU usada por dentro de `npm run` ou de um programa que chama outro. Nesses, use `gpu run` ou ponha `vez` no script.
+- "Parado" é não gastar processador, placa nem disco, sem nenhum outro programa de modelo calculando. Um download lento ou um
+  servidor remoto pode parecer travado; um modelo de fora da fila em uso constante esconde um travamento. A medição só acontece
+  enquanto alguém espera.
+- Um comando de `gpu run` dado por travado que acorda sozinho não tem como ser segurado: roda junto com quem recebeu a vez.
 - O que você abre na mão, como o ComfyUI, aparece no `gpu status` como "fora da fila", mas só é parado pelo modo jogo.
 
 ## Por dentro
@@ -208,6 +214,7 @@ fila_gpu/
   trava.py              o hook do Claude Code
   mcp.py  cli.py        as duas portas de entrada
   instalar.py           atalho, hook, regra e MCP
+  travado.py            percebe quem parou com o programa aberto
   voicestudio.py        integração opcional
 tests/                  trabalhos de mentira; não usam a placa
 ```

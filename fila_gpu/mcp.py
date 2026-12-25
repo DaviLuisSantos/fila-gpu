@@ -12,6 +12,7 @@ Antes de qualquer trabalho pesado na GPU (voz, vídeo, imagem, treino, Whisper n
 Para rodar: gpu run --nome "..." --min <estimativa> [--prioridade baixa|normal|alta|urgente] [--frente] [--vram <MB>] -- <programa> <argumentos>, em segundo plano. Ele entra na fila, espera a vez e começa sozinho; não espere em laço e não peça autorização para usar a fila.
 Diga --min e --vram perto do real: um trabalho curto que cabe na memória roda junto com um longo, sem esperar. O gpu_status mostra quanto os últimos usaram.
 --frente: próximo da fila, sem interromper quem roda. urgente: também toma a vez no próximo intervalo de quem aceita ceder.
+PARECE TRAVADO no gpu_status: avise o usuário. Se for desta sessão, veja o que houve, encerre o programa e rode de novo.
 Só mude, fure ou cancele trabalho de outra sessão se o usuário pedir.
 Modo jogo (gpu jogo / gpu volta, ou gpu_jogo): o usuário quer a placa livre para jogar. Ligue quando ele disser que vai jogar e desligue só quando ele disser que terminou. Ligado, os trabalhos continuam entrando na fila e começam sozinhos depois; avise e não contorne."""
 if CONFIG.get("scripts_integrados"):

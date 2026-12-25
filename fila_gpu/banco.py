@@ -30,9 +30,12 @@ def tx(espera=30, so_tranca=False):
             unidades INTEGER, feitas INTEGER DEFAULT 0, minutos REAL, custo REAL, cede INTEGER, vram INTEGER,
             pid INTEGER, criado INTEGER, sessao TEXT, pasta TEXT, motivo TEXT,
             frente REAL DEFAULT 0, cedidas INTEGER DEFAULT 0, parou INTEGER DEFAULT 0, gasto REAL DEFAULT 0,
-            chegou REAL, espera_desde REAL, visto REAL, comecou REAL, trecho REAL, unidade REAL, terminou REAL, pico REAL)""")
-        if "pico" not in [c[1] for c in con.execute("PRAGMA table_info(trabalhos)")]:  # banco de antes da versão 1.1
-            con.execute("ALTER TABLE trabalhos ADD COLUMN pico REAL")
+            chegou REAL, espera_desde REAL, visto REAL, comecou REAL, trecho REAL, unidade REAL, terminou REAL,
+            pico REAL, medido REAL, esforco REAL, parado REAL)""")
+        tem = {c[1] for c in con.execute("PRAGMA table_info(trabalhos)")}
+        for nova in ("pico", "medido", "esforco", "parado"):  # banco de uma versão anterior
+            if nova not in tem:
+                con.execute(f"ALTER TABLE trabalhos ADD COLUMN {nova} REAL")
         con.execute("CREATE TABLE IF NOT EXISTS jogo (desde REAL)")
         con.execute("CREATE TABLE IF NOT EXISTS congelados (pid INTEGER, criado INTEGER, nome TEXT, desde REAL, parado INTEGER DEFAULT 0)")
         yield con
@@ -59,7 +62,7 @@ def jogo_ligado(con):
 def le(con, agora):
     """(rodando ou None, fila em ordem, histórico), depois de dar baixa em quem morreu."""
     vivos = []
-    for t in map(dict, con.execute("SELECT * FROM trabalhos WHERE estado IN ('rodando', 'carona', 'esperando')")):
+    for t in map(dict, con.execute("SELECT * FROM trabalhos WHERE estado IN ('rodando', 'carona', 'travado', 'esperando')")):
         if criado(t["pid"]) == t["criado"]:
             vivos.append(t)
         else:
@@ -79,6 +82,11 @@ def le(con, agora):
 def de_carona(con):
     """Os trabalhos curtos que rodam junto com o da vez. Chame depois de le(), que dá baixa em quem morreu."""
     return [dict(t) for t in con.execute("SELECT * FROM trabalhos WHERE estado='carona' ORDER BY id")]
+
+
+def travados(con):
+    """Quem perdeu a vez por estar parado, com o programa ainda aberto."""
+    return [dict(t) for t in con.execute("SELECT * FROM trabalhos WHERE estado='travado' ORDER BY id")]
 
 
 def precisa(con, t):

@@ -1,11 +1,14 @@
 """Windows e placa de vídeo: processos, memória por processo, congelar e soltar."""
 import ctypes
 import os
+import re
 import subprocess
 from ctypes import wintypes
 
 from .comum import CONFIG, SEM_JANELA
 
+# programas que carregam modelo; o resto (jogo, navegador, Windows) nunca é congelado
+DE_MODELO = re.compile(r"^(python[\d.]*w?|llama-.*|ollama.*|koboldcpp.*)\.exe$", re.I)
 # pasta no caminho do executável que vira apelido no status: "python.exe (ComfyUI)"
 APELIDOS = ("VoiceStudio", "WanGP", "ComfyUI", *CONFIG.get("apelidos", []))
 
@@ -87,39 +90,64 @@ def _caminho(pid):
     return buf.value if ok else ""
 
 
-class _Valor(ctypes.Structure):
-    _fields_ = [("status", wintypes.DWORD), ("valor", ctypes.c_longlong)]
-
-
 class _Item(ctypes.Structure):
-    _fields_ = [("nome", wintypes.LPWSTR), ("v", _Valor)]
+    _fields_ = [("nome", wintypes.LPWSTR), ("status", wintypes.DWORD), ("hora", wintypes.FILETIME), ("valor", ctypes.c_longlong),
+                ("segundo", ctypes.c_longlong), ("multiplo", wintypes.DWORD)]
 
 
-def vram_por_processo():
-    """{pid: MB dedicados}. O nvidia-smi não informa isso no Windows; vem do contador de desempenho."""
+def _contador(caminho):
+    """{pid: soma} de um contador de desempenho do Windows com instâncias por processo."""
     pdh = ctypes.WinDLL("pdh")
     consulta, contador = ctypes.c_void_p(), ctypes.c_void_p()
     if pdh.PdhOpenQueryW(None, None, ctypes.byref(consulta)):
         return {}
     try:
-        if (pdh.PdhAddEnglishCounterW(consulta, r"\GPU Process Memory(*)\Dedicated Usage", None, ctypes.byref(contador))
-                or pdh.PdhCollectQueryData(consulta)):
+        if pdh.PdhAddEnglishCounterW(consulta, caminho, None, ctypes.byref(contador)) or pdh.PdhCollectQueryData(consulta):
             return {}
         tam, n = wintypes.DWORD(0), wintypes.DWORD(0)
-        pdh.PdhGetFormattedCounterArrayW(contador, 0x400, ctypes.byref(tam), ctypes.byref(n), None)
+        pdh.PdhGetRawCounterArrayW(contador, ctypes.byref(tam), ctypes.byref(n), None)
         if not tam.value:
             return {}
         buf = ctypes.create_string_buffer(tam.value)
-        if pdh.PdhGetFormattedCounterArrayW(contador, 0x400, ctypes.byref(tam), ctypes.byref(n), buf):
+        if pdh.PdhGetRawCounterArrayW(contador, ctypes.byref(tam), ctypes.byref(n), buf):
             return {}
         saida = {}
         for item in (_Item * n.value).from_buffer(buf):
-            if item.v.status in (0, 1) and item.nome.startswith("pid_"):
+            if item.status in (0, 1) and item.nome.startswith("pid_"):
                 pid = int(item.nome.split("_")[1])
-                saida[pid] = saida.get(pid, 0) + item.v.valor / 2 ** 20
+                saida[pid] = saida.get(pid, 0) + item.valor
         return saida
     finally:
         pdh.PdhCloseQuery(consulta)
+
+
+def vram_por_processo():
+    """{pid: MB dedicados}. O nvidia-smi não informa isso no Windows."""
+    return {p: v / 2 ** 20 for p, v in _contador(r"\GPU Process Memory(*)\Dedicated Usage").items()}
+
+
+def _cpu_e_disco(pid):
+    """Segundos de processador e bytes lidos e gravados desde que o processo nasceu."""
+    k = _k32()
+    k.GetProcessIoCounters.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    h = k.OpenProcess(0x1000, False, pid)
+    if not h:
+        return 0, 0
+    t, io = [wintypes.FILETIME() for _ in range(4)], (ctypes.c_ulonglong * 6)()
+    k.GetProcessTimes(h, *map(ctypes.byref, t))
+    k.GetProcessIoCounters(h, io)
+    k.CloseHandle(h)
+    return sum(x.dwHighDateTime << 32 | x.dwLowDateTime for x in t[2:]) / 1e7, sum(io[3:])
+
+
+def esforco(raiz):
+    """Quanto o trabalho já gastou, em segundos: processador, placa e disco (10 MB valem 1 s) dele e dos descendentes.
+
+    Soma a placa de todo programa de modelo: um trabalho pode só mandar pedidos a um servidor, que é quem calcula."""
+    dentro, uso = familia(raiz), _contador(r"\GPU Engine(*)\Running Time")
+    fora = set() if os.environ.get("FILA_GPU_FORA") == "nenhum" else {p for p, (_, nome) in processos().items() if DE_MODELO.match(nome)}
+    partes = [_cpu_e_disco(p) for p in dentro]
+    return sum(c + io / 1e7 for c, io in partes) + sum(uso.get(p, 0) for p in dentro | fora) / 1e7
 
 
 def vram_da_familia(raiz):

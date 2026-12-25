@@ -6,8 +6,8 @@ import threading
 import time
 from pathlib import Path
 
-from . import voicestudio
-from .banco import de_carona, jogo_ligado, le, muda, precisa, tx
+from . import travado, voicestudio
+from .banco import de_carona, jogo_ligado, le, muda, precisa, travados, tx
 from .comum import SEM_JANELA, VAR, Cancelado, diz, duracao
 from .escalonador import NIVEIS, carona, curto_perto_de, deve_ceder, previsao
 from .placa import criado, de_fora, placa, vram_da_familia
@@ -31,8 +31,9 @@ def _impede(t, usa_voicestudio, descarregar, juntos=()):
     if juntos and not t["vram"]:
         return f"{juntos[0][1]['nome']} {ACABANDO}"
     p = placa() if t["vram"] else None
+    minha = vram_da_familia(t["pid"]) if p and t["comecou"] else 0  # quem volta pode ainda estar com o modelo carregado
     reservado = sum(_falta_ocupar(mb, j) for mb, j in juntos)
-    if p and p[1] - p[0] - reservado < t["vram"]:
+    if p and p[1] - p[0] + minha - reservado < t["vram"]:
         if juntos:
             return f"{juntos[0][1]['nome']} {ACABANDO} e a memória não dá para os dois"
         quem = ", ".join(f"{n} {mb / 1024:.1f} GB" for n, _, mb in de_fora()[:3])
@@ -95,7 +96,7 @@ class vez:
             return False
         with tx() as con:
             r = le(con, time.time())[0]
-            return pai in [str(t["id"]) for t in [r, *de_carona(con)] if t]
+            return pai in [str(t["id"]) for t in [r, *de_carona(con), *travados(con)] if t]
 
     def _sai(self, estado):
         if self.id is None:
@@ -111,12 +112,26 @@ class vez:
                 feitas = t["unidades"] if estado == "fim" and not t["feitas"] else t["feitas"]
                 gasto = t["gasto"] + (agora - t["trecho"] if t["feitas"] < t["unidades"] else 0)
                 muda(con, self.id, estado=estado, terminou=agora, gasto=gasto, feitas=feitas)
+            elif t["estado"] == "travado":
+                muda(con, self.id, estado=estado, terminou=agora)
             elif t["estado"] == "esperando":
                 muda(con, self.id, estado="cancelado", terminou=agora)
 
+    def _retoma(self, t):
+        """Se a fila deu este trabalho por travado e passou a vez, espera ela voltar antes de seguir."""
+        if t["estado"] != "travado":
+            return False
+        diz("este trabalho ficou parado e a vez passou adiante; ele continua assim que ela voltar")
+        os.environ.pop(VAR, None)
+        agora = time.time()
+        with tx() as con:
+            muda(con, self.id, estado="esperando", espera_desde=agora, visto=agora, frente=agora, parado=0, esforco=None)
+        self._espera()
+        return True
+
     def _espera(self):
         pausa = float(os.environ.get("FILA_GPU_PAUSA", 2))
-        dito, quando, descarregou, olhou = None, 0, 0, 0
+        dito, quando, descarregou, olhou, mediu = None, 0, 0, 0, 0
         try:
             while True:
                 agora = time.time()
@@ -142,6 +157,12 @@ class vez:
                     if self._pega_carona():
                         diz(f"rodando junto com {rodando['nome']}, que ainda demora")
                         return
+                if agora - mediu >= travado.MEDE_A_CADA:
+                    mediu = agora
+                    try:
+                        travado.observa()
+                    except Exception as e:  # medir nunca derruba quem espera
+                        diz(f"não deu para medir o trabalho da vez: {e}")
                 with tx() as con:
                     muda(con, self.id, motivo=motivo)
                 onde = [t["id"] for t in fila].index(self.id) + 1
@@ -216,8 +237,9 @@ class vez:
         with tx() as con:
             t = con.execute("SELECT * FROM trabalhos WHERE id=?", (self.id,)).fetchone()
             feitas = t["feitas"] + n
-            muda(con, self.id, feitas=feitas, unidades=max(feitas, t["unidades"]), gasto=t["gasto"] + agora - t["trecho"],
-                  trecho=agora, unidade=agora)
+            muda(con, self.id, feitas=feitas, unidades=max(feitas, t["unidades"]), trecho=agora, unidade=agora,
+                  gasto=t["gasto"] + (agora - t["trecho"] if t["estado"] != "travado" else 0))
+        self._retoma(t)
 
     def acrescenta(self, n):
         """Mais n unidades para quem ficou com a vez e o modelo carregado."""
@@ -227,16 +249,20 @@ class vez:
         with tx() as con:
             t = con.execute("SELECT * FROM trabalhos WHERE id=?", (self.id,)).fetchone()
             muda(con, self.id, unidades=t["unidades"] + n, **({"trecho": agora, "unidade": agora} if t["feitas"] >= t["unidades"] else {}))
+        self._retoma(t)
 
     def alguem_espera(self):
         """Tem gente na fila? Quem está parado com o modelo carregado deve sair."""
         with tx() as con:
-            return bool(jogo_ligado(con) or le(con, time.time())[1])
+            return bool(jogo_ligado(con) or le(con, time.time())[1] or self.id in [t["id"] for t in travados(con)])
 
     def ceder(self, liberar=None):
         """Entre unidades: se outro deve passar, chama liberar() (soltar a memória), espera a vez voltar e devolve True."""
         if self.id is None:
             return False
+        with tx() as con:
+            t = dict(con.execute("SELECT * FROM trabalhos WHERE id=?", (self.id,)).fetchone())
+        self._retoma(t)
         with tx() as con:
             rodando, fila, hist = le(con, time.time())
             if not rodando or rodando["id"] != self.id:
