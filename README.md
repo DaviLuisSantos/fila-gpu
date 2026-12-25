@@ -101,7 +101,8 @@ Opções do `gpu run`:
   parece travado.
 - O mouse parado em cima mostra o que roda e quanto falta.
 - Dois cliques abrem uma janela com o mesmo que o `gpu status`, atualizada a cada 3 s. Fechar a janela não tira o ícone.
-- Botão direito: Abrir e Sair.
+- O botão no alto da janela liga e desliga o modo jogo. Ligar pode levar até 45 s, enquanto quem está rodando solta a memória.
+- Botão direito: Abrir, Ligar ou Desligar modo jogo, e Sair.
 
 O Windows costuma esconder ícones novos na setinha `^`; arraste para a barra se quiser vê-lo sempre. Rodar `gpu icone` de novo só
 abre a janela. O ícone não entra na fila nem usa a placa.
@@ -124,7 +125,7 @@ $env:SEM_GPU=1; python script.py      PowerShell
 
 ## Modo jogo
 
-Do `gpu jogo` até o `gpu volta`:
+Do `gpu jogo` até o `gpu volta`, ou do botão da janela do ícone:
 
 1. ninguém da fila começa; quem chega continua entrando nela e espera;
 2. quem está rodando e sabe dar a vez termina a parte atual e solta a memória, em no máximo 45 s; os outros são congelados na

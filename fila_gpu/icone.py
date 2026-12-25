@@ -1,6 +1,7 @@
 """Ícone na bandeja do Windows: o número é quantos esperam, e dois cliques abrem a fila numa janela.
 
-Três linhas de execução: a janela (tkinter), o ícone (que recebe os cliques) e a consulta. Só lê a fila; não entra nela."""
+Três linhas de execução: a janela (tkinter), o ícone (que recebe os cliques) e a consulta. Lê a fila e liga ou desliga o modo
+jogo; não entra na fila."""
 import ctypes
 import queue
 import sys
@@ -10,6 +11,7 @@ import winreg
 from ctypes import wintypes
 from pathlib import Path
 
+from . import jogo
 from .comum import RAIZ, duracao, em_segundo_plano
 from .consulta import partes, status
 
@@ -58,6 +60,15 @@ def tabela(s):
     return [(f"{i}º", f"#{t['id']} {t['nome']}", t["prioridade"],
              *((t["motivo"], "") if t["motivo"] else (duracao(t["comeca_em_s"]), duracao(t["termina_em_s"]))))
             for i, t in enumerate(s["fila"], 1)]
+
+
+def botao_jogo(ligado, mudando=None):
+    """(texto, dá para clicar) do botão. mudando: True enquanto liga, False enquanto desliga."""
+    if mudando is not None:
+        return ("Liberando a placa…" if mudando else "Devolvendo a placa…"), False
+    if ligado is None:  # ainda não leu a fila
+        return "Modo jogo", False
+    return ("Desligar modo jogo" if ligado else "Ligar modo jogo"), True
 
 
 def desenho(n, fundo):
@@ -142,6 +153,7 @@ class Icone(threading.Thread):
         self.shell.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(_Aviso)]
         self.a = _Aviso(tamanho=ctypes.sizeof(_Aviso), id=1, tem=7, mensagem=CLIQUE)  # mensagem, ícone e dica
         self.pronto, self.trava = threading.Event(), threading.Lock()
+        self.jogo = self.mudando = None  # modo jogo ligado? e se está ligando (True) ou desligando (False)
 
     def mostra(self, n, fundo, dica):
         with self.trava:
@@ -160,6 +172,9 @@ class Icone(threading.Thread):
     def _menu(self):
         m, onde = self.u.CreatePopupMenu(), wintypes.POINT()
         self.u.AppendMenuW(m, 0, 1, "Abrir")
+        texto, pode = botao_jogo(self.jogo, self.mudando)
+        ligar = not self.jogo  # o que o texto promete, mesmo que a fila mude com o menu aberto
+        self.u.AppendMenuW(m, 0 if pode else 1, 3, texto)  # 1: cinza
         self.u.AppendMenuW(m, 0, 2, "Sair")
         self.u.SetMenuDefaultItem(m, 1, 0)
         self.u.GetCursorPos(ctypes.byref(onde))
@@ -167,7 +182,7 @@ class Icone(threading.Thread):
         escolha = self.u.TrackPopupMenu(m, 0x0102, onde.x, onde.y, 0, self.a.janela, None)  # devolve a escolha; botão direito vale
         self.u.DestroyMenu(m)
         if escolha:
-            self.pedidos.put("abrir" if escolha == 1 else "sair")
+            self.pedidos.put({1: "abrir", 2: "sair", 3: ("jogo", ligar)}[escolha])
 
     def _recebe(self, janela, msg, w, l):
         if msg == ABRIR or msg == CLIQUE and l == 0x0203:  # WM_LBUTTONDBLCLK
@@ -214,6 +229,7 @@ class Consulta(threading.Thread):
             aberta = self.aberta
             try:
                 s = status(ver_placa=aberta)
+                self.icone.jogo = bool(s["jogo"])
                 self.icone.mostra(len(s["fila"]), cor(s), resumo(s))
                 if aberta:
                     self.pedidos.put(s)
@@ -229,7 +245,7 @@ class Janela:
     def __init__(self, icone, pedidos):
         import tkinter as tk
         from tkinter import font, ttk
-        self.icone, self.pedidos = icone, pedidos
+        self.icone, self.pedidos, self.saindo, self.erro = icone, pedidos, False, ""
         self.tk = tk.Tk()
         self.tk.withdraw()
         self.tk.title("Fila da GPU")
@@ -252,7 +268,12 @@ class Janela:
             r.pack(fill="x", pady=(0, round(6 * self.px)))
             return r
         self.alerta = ttk.Label(f, justify="left", foreground="#b3261e")  # só ocupa espaço quando há o que avisar
-        self.nome = rotulo(font=grande)
+        self.topo = ttk.Frame(f)
+        self.topo.pack(fill="x", pady=(0, round(6 * self.px)))
+        self.botao = ttk.Button(self.topo, padding=(round(12 * self.px), round(5 * self.px)), command=lambda: self._jogo(not self.icone.jogo))
+        self.botao.pack(side="right", anchor="n", padx=(round(12 * self.px), 0))
+        self.nome = ttk.Label(self.topo, justify="left", font=grande)
+        self.nome.pack(side="left", fill="x", expand=True)
         self.barra = ttk.Progressbar(f, maximum=100)
         self.barra.pack(fill="x", pady=(0, round(6 * self.px)))
         self.rodando = rotulo()
@@ -275,6 +296,7 @@ class Janela:
             r.bind("<Configure>", lambda e: e.widget.configure(wraplength=e.width))
         self.nome.configure(text="Lendo a fila…")
         self.consulta = Consulta(icone, pedidos)
+        self._botao()
 
     def abre(self):
         self.consulta.aberta = True
@@ -287,10 +309,41 @@ class Janela:
         self.consulta.aberta = False
         self.tk.withdraw()
 
+    def _botao(self):
+        texto, pode = botao_jogo(self.icone.jogo, self.icone.mudando)
+        self.botao.configure(text=texto, state="normal" if pode else "disabled")
+
+    def _jogo(self, ligar):
+        """Liga ou desliga fora da janela: ligar pode levar 45 s, esperando quem está rodando soltar a memória."""
+        if self.icone.mudando is not None:
+            return
+        self.icone.mudando = ligar
+        self._botao()
+
+        def muda():
+            erro = None
+            try:
+                jogo.liga() if ligar else jogo.desliga()
+            except Exception as e:
+                erro = e
+            self.pedidos.put(("mudou", erro))
+        threading.Thread(target=muda).start()
+
+    def _mudou(self, erro):
+        ligar, self.icone.mudando = self.icone.mudando, None
+        self.erro = f"Não consegui {'ligar' if ligar else 'desligar'} o modo jogo: {erro}" if erro else ""
+        if erro:
+            self.abre()  # o pedido pode ter vindo do menu, com a janela fechada
+            self._avisa(self.erro)
+        else:
+            self.icone.jogo = ligar
+            self.consulta.ja.set()
+        self._botao()
+
     def _avisa(self, texto):
         self.alerta.configure(text=texto)
         if texto:
-            self.alerta.pack(fill="x", before=self.nome, pady=(0, round(6 * self.px)))
+            self.alerta.pack(fill="x", before=self.topo, pady=(0, round(6 * self.px)))
         else:
             self.alerta.pack_forget()
 
@@ -305,7 +358,8 @@ class Janela:
         def junta(*assuntos):
             return "\n".join(x for a in assuntos for x in por.get(a, []))
         r = s["rodando"]
-        self._avisa(junta("jogo", "travado"))
+        self._botao()
+        self._avisa("\n".join(x for x in (self.erro, junta("jogo", "travado")) if x))
         self.nome.configure(text=r["nome"] if r else "Nada rodando")
         self.barra.configure(value=(andamento(r) or 0) if r else 0)
         self.rodando.configure(text=junta("rodando", "carona") if r else junta("carona"))
@@ -326,14 +380,18 @@ class Janela:
                 p = self.pedidos.get_nowait()
             except queue.Empty:
                 break
-            if p == "sair":
-                self.icone.tira()
-                self.tk.destroy()
-                return
-            if p == "abrir":
+            if isinstance(p, tuple):
+                self._jogo(p[1]) if p[0] == "jogo" else self._mudou(p[1])
+            elif p == "sair":
+                self.saindo = True
+            elif p == "abrir":
                 self.abre()
             else:
                 self.mostra(p)
+        if self.saindo and self.icone.mudando is None:  # no meio de ligar o modo jogo, termina antes de sair
+            self.icone.tira()
+            self.tk.destroy()
+            return
         self.tk.after(200, self._atende)
 
     def roda(self):

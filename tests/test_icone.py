@@ -1,14 +1,17 @@
 """O ícone da bandeja: o que ele mostra e a garantia de um só. A tela em si não é testada aqui."""
 import os
+import queue
 import subprocess
 import sys
+import threading
+import time
 import unittest
 import winreg
 from unittest import mock
 
 from apoio import RAIZ, ComProcessos
 
-from fila_gpu import consulta, icone
+from fila_gpu import consulta, icone, jogo
 
 
 def trabalho(**k):
@@ -51,6 +54,77 @@ class Mostra(unittest.TestCase):
         self.assertEqual(len(feitos), 100)
         self.assertEqual({len(d) for d in feitos}, {32 * 32 * 4})
         self.assertEqual(icone.desenho(500, icone.VERDE), icone.desenho(99, icone.VERDE))
+
+
+class BotaoJogo(ComProcessos):
+    def janela(self):
+        """A janela de verdade, escondida, com um ícone que não vai para a bandeja."""
+        try:
+            j = icone.Janela(icone.Icone(queue.Queue()), queue.Queue())
+        except Exception as e:  # sem área de trabalho
+            self.skipTest(str(e))
+        self.addCleanup(self.fecha_janela, j)
+        return j
+
+    @staticmethod
+    def fecha_janela(j):
+        try:
+            j.tk.destroy()
+        except Exception:  # já fechada pelo Sair
+            pass
+
+    def anda(self, j, cond, seg=10):
+        fim = time.time() + seg
+        while not cond():
+            self.assertLess(time.time(), fim, j.botao.cget("text"))
+            j.tk.update()
+            time.sleep(0.02)
+
+    def test_texto(self):
+        self.assertEqual(icone.botao_jogo(None), ("Modo jogo", False))
+        self.assertEqual(icone.botao_jogo(False), ("Ligar modo jogo", True))
+        self.assertEqual(icone.botao_jogo(True), ("Desligar modo jogo", True))
+        self.assertEqual(icone.botao_jogo(False, True), ("Liberando a placa…", False))
+        self.assertEqual(icone.botao_jogo(True, False), ("Devolvendo a placa…", False))
+
+    def test_um_clique_liga_e_outro_desliga(self):
+        self.addCleanup(jogo.desliga)
+        j = self.janela()
+        j.icone.jogo = False
+        j.mostra(consulta.status())
+        j._atende()
+        j.botao.invoke()
+        self.assertEqual((j.botao.cget("text"), str(j.botao.cget("state"))), ("Liberando a placa…", "disabled"))
+        self.anda(j, lambda: j.icone.mudando is None)
+        self.assertTrue(consulta.status()["jogo"])
+        self.assertEqual(j.botao.cget("text"), "Desligar modo jogo")
+        j.botao.invoke()
+        self.anda(j, lambda: j.icone.mudando is None)
+        self.assertFalse(consulta.status()["jogo"])
+        self.assertEqual(j.botao.cget("text"), "Ligar modo jogo")
+
+    def test_erro_aparece_e_sair_espera_terminar(self):
+        j = self.janela()
+        j.icone.jogo, j.icone.tira = False, mock.Mock()
+        j._botao()
+        solta = threading.Event()
+
+        def falha():
+            solta.wait(10)
+            raise RuntimeError("banco ocupado")
+        with mock.patch.object(jogo, "liga", falha), mock.patch.object(j, "_avisa") as avisa, mock.patch.object(j, "abre") as abre:
+            j._atende()
+            j.botao.invoke()
+            j.pedidos.put("sair")
+            self.anda(j, lambda: j.saindo)
+            j.icone.tira.assert_not_called()
+            solta.set()
+            fim = time.time() + 10
+            while not j.icone.tira.called and time.time() < fim:
+                j.tk.update()
+        avisa.assert_called_once_with("Não consegui ligar o modo jogo: banco ocupado")
+        j.icone.tira.assert_called_once()
+        abre.assert_called_once()
 
 
 class ComWindows(unittest.TestCase):
