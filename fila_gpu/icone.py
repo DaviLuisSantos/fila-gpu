@@ -3,14 +3,18 @@
 Três linhas de execução: a janela (tkinter), o ícone (que recebe os cliques) e a consulta. Só lê a fila; não entra nela."""
 import ctypes
 import queue
+import sys
 import threading
 import time
+import winreg
 from ctypes import wintypes
+from pathlib import Path
 
-from .comum import duracao, em_segundo_plano
+from .comum import RAIZ, duracao, em_segundo_plano
 from .consulta import partes, status
 
 NOME = "fila-gpu-icone"  # classe da janela invisível e nome da trava de "um ícone só"
+INICIO = r"Software\Microsoft\Windows\CurrentVersion\Run"  # o que o Windows abre quando você entra, só para este usuário
 FECHADA, ABERTA = 10, 3  # segundos entre consultas; com a janela fechada nem a placa é consultada
 VERDE, CINZA, LARANJA, VERMELHO = (22, 128, 60), (95, 99, 104), (194, 94, 0), (200, 30, 30)
 DIGITOS = ("75557", "26227", "71747", "71717", "55711", "74717", "74757", "71111", "75757", "75717")  # 3x5, cada algarismo é uma linha, em binário
@@ -351,6 +355,20 @@ def fica():
     icone.pronto.wait(10)
     Janela(icone, pedidos).roda()
     return 0
+
+
+def com_windows(ligar):
+    """Passa a abrir o ícone junto com o Windows, ou deixa de abrir."""
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, INICIO) as chave:
+        if ligar:
+            py = Path(sys.executable).with_name("pythonw.exe")  # o python.exe abriria uma janela preta
+            winreg.SetValueEx(chave, NOME, 0, winreg.REG_SZ, f'"{py}" "{RAIZ / "gpu.py"}" bandeja')
+            return "o ícone abre junto com o Windows"
+        try:
+            winreg.DeleteValue(chave, NOME)
+        except FileNotFoundError:
+            pass
+        return "o ícone não abre junto com o Windows"
 
 
 def abre():

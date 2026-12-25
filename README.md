@@ -71,6 +71,7 @@ Não mova a pasta depois de instalar: a fila mora nela. Se mover, rode `instalar
 ```text
 gpu status                                     o que roda, quanto falta, quem espera
 gpu icone                                      ícone na bandeja; dois cliques abrem a fila numa janela
+gpu icone --com-windows                        o mesmo, e passa a abrir junto com o Windows
 gpu run --nome "Treino X" --min 40 -- comando  entra na fila, espera e roda
 gpu frente 12                                  o trabalho 12 vira o próximo, sem interromper o atual
 gpu prioridade 12 urgente                      baixa, normal, alta ou urgente
@@ -103,7 +104,9 @@ Opções do `gpu run`:
 - Botão direito: Abrir e Sair.
 
 O Windows costuma esconder ícones novos na setinha `^`; arraste para a barra se quiser vê-lo sempre. Rodar `gpu icone` de novo só
-abre a janela. O ícone não entra na fila nem usa a placa, e não volta sozinho quando o computador reinicia.
+abre a janela. O ícone não entra na fila nem usa a placa.
+
+Para abrir junto com o Windows: `gpu icone --com-windows`. Para deixar de abrir: `gpu icone --no-com-windows`.
 
 ### No Claude Code
 

@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 import apoio  # noqa: F401
-from fila_gpu import instalar
+from fila_gpu import icone, instalar
 
 
 class Instalar(unittest.TestCase):
@@ -22,6 +22,9 @@ class Instalar(unittest.TestCase):
         self.addCleanup(p.stop)
         p = mock.patch.object(instalar.shutil, "which", return_value=None)  # nunca chama o claude de verdade
         p.start()
+        self.addCleanup(p.stop)
+        p = mock.patch.object(icone, "com_windows", return_value="")  # não mexe na inicialização de verdade
+        self.com_windows = p.start()
         self.addCleanup(p.stop)
         self.outro = {"matcher": "Bash", "hooks": [{"type": "command", "command": "outro.exe"}]}
         self.cfg, self.regras = self.d / "settings.json", self.d / "CLAUDE.md"
@@ -42,7 +45,9 @@ class Instalar(unittest.TestCase):
         r = subprocess.run([str(Path(self.bin) / "gpu.cmd"), "status"], capture_output=True, text=True, encoding="utf-8",
                            env=dict(os.environ, FILA_GPU_DB=str(self.d / "fila.db")))
         self.assertIn("Fila vazia", r.stdout)
+        self.com_windows.assert_not_called()
         instalar.desinstala(self.bin)
+        self.com_windows.assert_called_once_with(False)
         self.assertEqual(json.loads(self.cfg.read_text(encoding="utf-8")), antes)
         self.assertEqual(self.regras.read_text(encoding="utf-8").strip(), "# Minhas regras\n- português")
         self.assertEqual(list(Path(self.bin).iterdir()), [])

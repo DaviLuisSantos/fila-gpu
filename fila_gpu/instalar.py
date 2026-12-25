@@ -128,7 +128,9 @@ def instala(pasta=PASTA, claude=True):
 
 
 def desinstala(pasta=PASTA, claude=True):
-    feito = [_hook(False), _regra(False), _mcp(False, pasta)] if claude else []  # antes do atalho: o hook não pode apontar para o nada
+    from . import icone
+    feito = [icone.com_windows(False)]
+    feito += [_hook(False), _regra(False), _mcp(False, pasta)] if claude else []  # antes do atalho: o hook não pode apontar para o nada
     for arq in _atalhos(pasta):
         if arq.exists() and _nosso(arq):
             arq.unlink()

@@ -3,6 +3,8 @@ import os
 import subprocess
 import sys
 import unittest
+import winreg
+from unittest import mock
 
 from apoio import RAIZ, ComProcessos
 
@@ -49,6 +51,22 @@ class Mostra(unittest.TestCase):
         self.assertEqual(len(feitos), 100)
         self.assertEqual({len(d) for d in feitos}, {32 * 32 * 4})
         self.assertEqual(icone.desenho(500, icone.VERDE), icone.desenho(99, icone.VERDE))
+
+
+class ComWindows(unittest.TestCase):
+    def test_liga_e_desliga(self):
+        chave = rf"Software\fila-gpu-teste-{os.getpid()}"
+        self.addCleanup(winreg.DeleteKey, winreg.HKEY_CURRENT_USER, chave)
+        with mock.patch.object(icone, "INICIO", chave):
+            icone.com_windows(True)
+            icone.com_windows(True)
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, chave) as k:
+                valor = winreg.QueryValueEx(k, icone.NOME)[0]
+            self.assertRegex(valor, r'^".+pythonw\.exe" ".+gpu\.py" bandeja$')
+            icone.com_windows(False)
+            icone.com_windows(False)
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, chave) as k:
+                self.assertRaises(FileNotFoundError, winreg.QueryValueEx, k, icone.NOME)
 
 
 class ComFila(ComProcessos):

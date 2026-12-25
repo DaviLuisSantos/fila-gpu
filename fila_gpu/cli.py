@@ -37,7 +37,8 @@ def _opcoes():
         a.add_argument("--pasta", default=instalar.PASTA, help="onde fica o atalho; precisa estar no PATH (padrão %(default)s)")
         a.add_argument("--so-atalho", action="store_true", help="não mexe no Claude Code")
     sub.add_parser("mcp", help="servidor MCP das sessões do Claude")
-    sub.add_parser("icone", help="ícone na bandeja do Windows; dois cliques abrem a fila numa janela")
+    a = sub.add_parser("icone", help="ícone na bandeja do Windows; dois cliques abrem a fila numa janela")
+    a.add_argument("--com-windows", action=argparse.BooleanOptionalAction, help="passa a abrir junto com o Windows, ou deixa de abrir")
     sub.add_parser("bandeja")  # uso interno do icone: o processo que fica aberto
     sub.add_parser("vigia")  # uso interno do modo jogo; "trava", o hook, é tratada no gpu.py
     return ap
@@ -45,7 +46,8 @@ def _opcoes():
 
 def main(argv=None):
     for s in (sys.stdout, sys.stderr):
-        s.reconfigure(encoding="utf-8", errors="replace")
+        if s:  # o pythonw, que abre o ícone com o Windows, não tem saída
+            s.reconfigure(encoding="utf-8", errors="replace")
     if os.name != "nt":
         sys.exit("A fila da GPU só funciona no Windows.")
     ap = _opcoes()
@@ -55,7 +57,13 @@ def main(argv=None):
         return mcp.serve()
     if o.acao in ("icone", "bandeja"):
         from . import icone
-        return icone.abre() if o.acao == "icone" else icone.fica()
+        if o.acao == "bandeja":
+            return icone.fica()
+        if o.com_windows is not None:
+            print(f"Pronto: {icone.com_windows(o.com_windows)}.")
+            if not o.com_windows:
+                return 0
+        return icone.abre()
     if o.acao == "vigia":
         return jogo.vigia()
     if o.acao == "status":
