@@ -1,4 +1,4 @@
-"""Ícone na bandeja do Windows: o número é quantos esperam, e dois cliques abrem a fila numa janela.
+"""Ícone na bandeja do Windows: o número é quantos esperam, e um clique abrem a fila numa janela.
 
 Três linhas de execução: a janela (tkinter), o ícone (que recebe os cliques) e a consulta. Lê a fila e liga ou desliga o modo
 jogo; não entra na fila."""
@@ -73,6 +73,7 @@ def botao_jogo(ligado, mudando=None):
 
 def desenho(n, fundo):
     """32x32 pixels BGRA: o número em branco sobre um quadrado de cantos cortados."""
+    simbolos = {CINZA: "0007700", VERDE: "4467644", LARANJA: "5555555", VERMELHO: "2222202"}
     texto = str(min(n, 99))
     lado = 4  # par, e tudo em posição par: continua nítido reduzido a 16x16
     larg = lado * (4 * len(texto) - 1)
@@ -84,6 +85,9 @@ def desenho(n, fundo):
             i, lin = divmod(x - x0, lado * 4), (y - y0) // lado
             aceso = (x >= x0 and i[0] < len(texto) and i[1] < 3 * lado and y >= y0 and lin < 5
                      and int(DIGITOS[int(texto[i[0]])][lin]) >> (2 - i[1] // lado) & 1)
+            if not n:
+                dx, dy = (x - 4) // 8, (y - 2) // 4
+                aceso = 0 <= dx < 3 and 0 <= dy < 7 and int(simbolos[fundo][dy]) & (4 >> dx)
             pixels += bytes(4) if canto else bytes((255,) * 4) if aceso else bytes((*fundo[::-1], 255))
     return bytes(pixels)
 
@@ -185,7 +189,7 @@ class Icone(threading.Thread):
             self.pedidos.put({1: "abrir", 2: "sair", 3: ("jogo", ligar)}[escolha])
 
     def _recebe(self, janela, msg, w, l):
-        if msg == ABRIR or msg == CLIQUE and l == 0x0203:  # WM_LBUTTONDBLCLK
+        if msg == ABRIR or msg == CLIQUE and l == 0x0202:  # WM_LBUTTONUP
             self.u.SetForegroundWindow(janela)  # o clique dá a este processo o direito de vir para a frente
             self.pedidos.put("abrir")
         elif msg == CLIQUE and l == 0x0205:  # WM_RBUTTONUP
@@ -259,7 +263,15 @@ class Janela:
         grande.configure(size=round(normal.cget("size") * 1.3), weight="bold")
         self.grande = grande
         estilo = ttk.Style(self.tk)
-        estilo.configure("Treeview", rowheight=normal.metrics("linespace") + round(8 * self.px))
+        estilo.theme_use("clam")
+        estilo.configure(".", background="#f3f6fa", foreground="#16283e", font=("Segoe UI", 10))
+        estilo.configure("Treeview", background="white", fieldbackground="white", borderwidth=0,
+                         rowheight=normal.metrics("linespace") + round(16 * self.px))
+        estilo.configure("Treeview.Heading", background="#e2eaf3", padding=6, font=("Segoe UI", 9, "bold"))
+        estilo.configure("Horizontal.TProgressbar", background="#087d68", troughcolor="#dce5ee", borderwidth=0)
+        estilo.configure("TButton", background="#183955", foreground="white")
+        estilo.map("TButton", background=[("disabled", "#56687b"), ("active", "#255478")])
+        self.tk.bind("<F5>", lambda _: self.consulta.ja.set())
         f = ttk.Frame(self.tk, padding=round(14 * self.px))
         f.pack(fill="both", expand=True)
 
@@ -277,7 +289,10 @@ class Janela:
         self.barra = ttk.Progressbar(f, maximum=100)
         self.barra.pack(fill="x", pady=(0, round(6 * self.px)))
         self.rodando = rotulo()
-        self.placa = rotulo()
+        self.placa = rotulo(font=("Segoe UI", 10, "bold"), foreground="#245479")
+        estilo.configure("VRAM.Horizontal.TProgressbar", background="#3979cb")
+        self.memoria = ttk.Progressbar(f, style="VRAM.Horizontal.TProgressbar")
+        self.memoria.pack(fill="x", pady=(0, 8))
         self.titulo = rotulo(font=grande)
         self.rodape = ttk.Label(f, justify="left", foreground="#5f6368")
         self.rodape.pack(side="bottom", fill="x", pady=(round(8 * self.px), 0))
@@ -363,12 +378,25 @@ class Janela:
         self.nome.configure(text=r["nome"] if r else "Nada rodando")
         self.barra.configure(value=(andamento(r) or 0) if r else 0)
         self.rodando.configure(text=junta("rodando", "carona") if r else junta("carona"))
-        self.placa.configure(text=junta("placa", "fora"))
+        p = s["placa"]
+        memoria = "Leitura da GPU indisponível"
+        if p and p["total_mb"]:
+            livre = p["total_mb"] - p["usada_mb"]
+            memoria = f"GPU  {p['uso_pct']}%     •     VRAM  {p['usada_mb']/1024:.1f} / {p['total_mb']/1024:.1f} GB     •     {livre/1024:.1f} GB livres"
+            self.memoria.configure(value=100 * p["usada_mb"] / p["total_mb"])
+        else:
+            self.memoria.configure(value=0)
+        self.placa.configure(text="\n".join(filter(None, (memoria, junta("fora")))))
         n = len(s["fila"])
         self.titulo.configure(text=f"Esperando: {n}" if n else "Ninguém esperando")
-        self.lista.delete(*self.lista.get_children())
-        for linha in tabela(s):
-            self.lista.insert("", "end", values=linha)
+        itens = self.lista.get_children()
+        for i, linha in enumerate(tabela(s)):
+            if i < len(itens):
+                self.lista.item(itens[i], values=linha)
+            else:
+                self.lista.insert("", "end", values=linha)
+        if len(itens) > n:
+            self.lista.delete(*itens[n:])
         self.rodape.configure(text=junta("antes"))
         if self.icone.hicon:
             for tamanho in (0, 1):  # WM_SETICON: título e barra de tarefas
@@ -442,7 +470,7 @@ def abre():
     fim = time.time() + 15
     while p and time.time() < fim:
         if u.FindWindowW(NOME, None):
-            print("Ícone na bandeja. Dois cliques nele abrem a fila; se não aparecer, está na setinha ^ ao lado do relógio.")
+            print("Ícone na bandeja. Um clique nele abre a fila; se não aparecer, está na setinha ^ ao lado do relógio.")
             return 0
         if p.poll() is not None:
             break

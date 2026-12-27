@@ -70,7 +70,7 @@ Não mova a pasta depois de instalar: a fila mora nela. Se mover, rode `instalar
 
 ```text
 gpu status                                     o que roda, quanto falta, quem espera
-gpu icone                                      ícone na bandeja; dois cliques abrem a fila numa janela
+gpu icone                                      ícone na bandeja; um clique abre a fila numa janela
 gpu icone --com-windows                        o mesmo, e passa a abrir junto com o Windows
 gpu run --nome "Treino X" --min 40 -- comando  entra na fila, espera e roda
 gpu frente 12                                  o trabalho 12 vira o próximo, sem interromper o atual
@@ -97,10 +97,10 @@ Opções do `gpu run`:
 
 `gpu icone` põe um ícone ao lado do relógio. O terminal pode ser fechado depois.
 
-- O número é quantos trabalhos esperam. Verde: tem trabalho rodando; cinza: nada rodando; laranja: modo jogo; vermelho: algum
+- O número indica quantos esperam. Sem espera, o traço indica inatividade, ▶ execução, ‖ modo jogo e ! possível travamento. Verde: tem trabalho rodando; cinza: nada rodando; laranja: modo jogo; vermelho: algum
   parece travado.
 - O mouse parado em cima mostra o que roda e quanto falta.
-- Dois cliques abrem uma janela com o mesmo que o `gpu status`, atualizada a cada 3 s. Fechar a janela não tira o ícone.
+- Um clique abre uma janela com o mesmo que o `gpu status`, atualizada a cada 3 s. F5 atualiza na hora. Esc oculta a janela e mantém o ícone.
 - O botão no alto da janela liga e desliga o modo jogo. Ligar pode levar até 45 s, enquanto quem está rodando solta a memória.
 - Botão direito: Abrir, Ligar ou Desligar modo jogo, e Sair.
 
