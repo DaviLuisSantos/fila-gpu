@@ -13,6 +13,7 @@ from pathlib import Path
 
 from . import jogo
 from .comum import RAIZ, duracao, em_segundo_plano
+from .placa import detalha_fora
 from .consulta import partes, status
 
 NOME = "fila-gpu-icone"  # classe da janela invisível e nome da trava de "um ícone só"
@@ -23,6 +24,10 @@ DIGITOS = ("75557", "26227", "71747", "71717", "55711", "74717", "74757", "71111
 
 
 # O que mostrar: funções puras sobre o status()
+
+def gb(mb):
+    return "—" if mb is None else f"{mb / 1024:.2f} GB"
+
 
 def resumo(s):
     """O texto ao passar o mouse; o Windows corta em 127 caracteres."""
@@ -233,6 +238,8 @@ class Consulta(threading.Thread):
             aberta = self.aberta
             try:
                 s = status(ver_placa=aberta)
+                if aberta:
+                    detalha_fora(s["fora_da_fila"])
                 self.icone.jogo = bool(s["jogo"])
                 self.icone.mostra(len(s["fila"]), cor(s), resumo(s))
                 if aberta:
@@ -254,7 +261,7 @@ class Janela:
         self.tk.withdraw()
         self.tk.title("Fila da GPU")
         self.px = self.tk.winfo_fpixels("1i") / 96  # escala da tela
-        self.tk.geometry(f"{round(820 * self.px)}x{round(500 * self.px)}")
+        self.tk.geometry(f"{round(820 * self.px)}x{round(640 * self.px)}")
         self.tk.minsize(round(560 * self.px), round(380 * self.px))
         self.tk.protocol("WM_DELETE_WINDOW", self.fecha)
         self.tk.bind("<Escape>", lambda _: self.fecha())
@@ -293,6 +300,16 @@ class Janela:
         estilo.configure("VRAM.Horizontal.TProgressbar", background="#3979cb")
         self.memoria = ttk.Progressbar(f, style="VRAM.Horizontal.TProgressbar")
         self.memoria.pack(fill="x", pady=(0, 8))
+        self.externos = ttk.Frame(f)
+        rotulos = ("Modelo / processo", "PID", "VRAM", "GPU compartilhada", "RAM residente")
+        self.tabela_gpu = ttk.Treeview(self.externos, columns=rotulos, show="headings", height=2, selectmode="none")
+        for chave, largura in zip(rotulos, (310, 72, 94, 155, 137)):
+            self.tabela_gpu.heading(chave, text=chave, anchor="w")
+            self.tabela_gpu.column(chave, width=round(largura * self.px), stretch=chave == rotulos[0])
+        rolagem = ttk.Scrollbar(self.externos, command=self.tabela_gpu.yview)
+        self.tabela_gpu.configure(yscrollcommand=rolagem.set)
+        rolagem.pack(side="right", fill="y")
+        self.tabela_gpu.pack(fill="both", expand=True)
         self.titulo = rotulo(font=grande)
         self.rodape = ttk.Label(f, justify="left", foreground="#5f6368")
         self.rodape.pack(side="bottom", fill="x", pady=(round(8 * self.px), 0))
@@ -386,7 +403,26 @@ class Janela:
             self.memoria.configure(value=100 * p["usada_mb"] / p["total_mb"])
         else:
             self.memoria.configure(value=0)
-        self.placa.configure(text="\n".join(filter(None, (memoria, junta("fora")))))
+        self.placa.configure(text=memoria)
+        fora = s["fora_da_fila"]
+        if fora:
+            self.externos.pack(before=self.titulo, fill="x", pady=(0, 8))
+        else:
+            self.externos.pack_forget()
+        self.tabela_gpu.configure(height=max(1, min(4, len(fora))))
+        antigos = set(self.tabela_gpu.get_children())
+        for pos, item in enumerate(fora):
+            chave = str(item["pid"])
+            valores = (item.get("modelo") or item["nome"], chave, gb(item["mb"]),
+                       gb(item.get("compartilhada_mb")), gb(item.get("ram_mb")))
+            if chave in antigos:
+                antigos.remove(chave)
+                self.tabela_gpu.item(chave, values=valores)
+                self.tabela_gpu.move(chave, "", pos)
+            else:
+                self.tabela_gpu.insert("", pos, iid=chave, values=valores)
+        if antigos:
+            self.tabela_gpu.delete(*antigos)
         n = len(s["fila"])
         self.titulo.configure(text=f"Esperando: {n}" if n else "Ninguém esperando")
         itens = self.lista.get_children()

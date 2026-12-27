@@ -1,6 +1,8 @@
 """Windows e placa de vídeo: processos, memória por processo, congelar e soltar."""
 import ctypes
+import json
 import os
+from pathlib import Path
 import re
 import subprocess
 from ctypes import wintypes
@@ -181,3 +183,67 @@ def placa():
         return tuple(int(x) for x in r.stdout.splitlines()[0].split(","))
     except Exception:
         return None
+
+def _dados_pid(pid, modelo):
+    """RAM residente e argumento do modelo. Nunca devolve a linha de comando inteira."""
+    k = _k32()
+    h = k.OpenProcess(0x1010, False, pid)
+    if not h:
+        return None, ""
+    try:
+        dados = (ctypes.c_size_t * 12)()
+        ler = ctypes.WinDLL("psapi").GetProcessMemoryInfo
+        ler.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+        ram = None
+        if ler(h, dados, ctypes.sizeof(dados)):
+            ram = dados[1 + ctypes.sizeof(ctypes.c_size_t) // 8] / 2**20
+        if not modelo:
+            return ram, ""
+        consulta = ctypes.WinDLL("ntdll").NtQueryInformationProcess
+        consulta.argtypes = [wintypes.HANDLE, wintypes.ULONG, ctypes.c_void_p, wintypes.ULONG, ctypes.c_void_p]
+        buf = ctypes.create_string_buffer(132000)
+        if consulta(h, 60, buf, len(buf), None):
+            return ram, ""
+        comando = ctypes.wstring_at(ctypes.addressof(buf) + 2 * ctypes.sizeof(ctypes.c_void_p),
+                                     wintypes.USHORT.from_buffer(buf).value // 2)
+        return ram, nome_modelo(comando)
+    finally:
+        k.CloseHandle(h)
+
+
+def nome_modelo(comando):
+    for opcao in ("--alias", "-m|--model"):
+        achou = re.search(r'(?:^|\s)(?:' + opcao + r')(?:=|\s+)(?:"([^"]+)"|(\S+))', comando)
+        if achou:
+            arquivo = Path(achou[1] or achou[2])
+            nome = arquivo.name
+            if not nome.startswith("sha256-"):
+                return nome
+            if arquivo.parent.name == "blobs" and arquivo.is_absolute() and arquivo.drive.endswith(":"):
+                return _nome_ollama(arquivo)
+    return ""
+
+
+def _nome_ollama(arquivo):
+    digest = arquivo.name.replace("sha256-", "sha256:", 1)
+    pasta = arquivo.parent.parent / "manifests"
+    nomes = []
+    for manifesto in pasta.glob("*/*/*/*"):
+        try:
+            dados = json.loads(manifesto.read_text(encoding="utf-8"))
+            if any(camada.get("digest") == digest for camada in dados["layers"]):
+                nomes.append(f"{manifesto.parent.name}:{manifesto.name}")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return "Ollama · " + " / ".join(nomes) if nomes else "Ollama"
+
+
+def detalha_fora(fora):
+    if not fora:
+        return
+    compartilhada = _contador(r"\GPU Process Memory(*)\Shared Usage")
+    for item in fora:
+        pid = item["pid"]
+        ram, modelo = _dados_pid(pid, DE_MODELO.match(item["nome"].split(" (")[0]))
+        item.update(modelo=modelo, ram_mb=ram,
+                    compartilhada_mb=compartilhada[pid] / 2**20 if pid in compartilhada else None)

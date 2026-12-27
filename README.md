@@ -101,6 +101,7 @@ Opções do `gpu run`:
   parece travado.
 - O mouse parado em cima mostra o que roda e quanto falta.
 - Um clique abre uma janela com o mesmo que o `gpu status`, atualizada a cada 3 s. F5 atualiza na hora. Esc oculta a janela e mantém o ícone.
+- Fora da fila, cada linha mostra um PID a partir de 1000 MB de VRAM dedicada. O nome vem do alias, arquivo do modelo ou manifesto do Ollama. GPU compartilhada é RAM usada pela GPU, inclusive em uso normal. RAM residente inclui páginas do processo em memória física. Não some as colunas nem atribua toda a RAM ao estouro da VRAM. Um traço indica leitura indisponível.
 - O botão no alto da janela liga e desliga o modo jogo. Ligar pode levar até 45 s, enquanto quem está rodando solta a memória.
 - Botão direito: Abrir, Ligar ou Desligar modo jogo, e Sair.
 
