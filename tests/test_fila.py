@@ -84,7 +84,7 @@ class Fila(ComProcessos):
         s = consulta.status()
         self.assertEqual([x["nome"] for x in s["ultimos"]], ["pai"])
         with banco.tx() as con:
-            self.assertGreater(banco.le(con, time.time())[2]["x"], 0)
+            self.assertGreater(banco.le(con, time.time())[2].ritmo(dict(tipo="x", nome="", minutos=None, unidades=1)), 0)
 
     def test_run_devolve_o_codigo_e_segura_a_vez_se_o_gpu_run_for_morto(self):
         cmd = [sys.executable, str(RAIZ / "gpu.py"), "run", "--nome", "x", "--vram", "0", "--", sys.executable, "-c"]
@@ -134,14 +134,16 @@ class Fila(ComProcessos):
             self.assertEqual(banco.precisa(con, dict(nome="guloso", tipo=None, vram=2000)), 6100)
             self.assertEqual(banco.precisa(con, dict(nome="outro", tipo=None, vram=2000)), 2000)
 
-    def test_nome_repetido_corrige_a_estimativa_depois_de_3_vezes(self):
-        for n in range(3):
+    def test_nome_repetido_corrige_a_estimativa_aos_poucos(self):
+        previstos = []
+        for n in range(4):
             with banco.tx() as con:
-                self.assertEqual(banco.le(con, time.time())[2], {})
+                previstos.append(banco.le(con, time.time())[2].ritmo(dict(tipo=None, nome="repetido", minutos=60, unidades=1)))
             with turno.vez("repetido", minutos=60):
                 pass
-        with banco.tx() as con:
-            self.assertLess(banco.le(con, time.time())[2]["nome:repetido"], 1)
+        self.assertEqual(previstos[0], 3600)
+        self.assertEqual(previstos, sorted(previstos, reverse=True))
+        self.assertLess(previstos[3], 36)
 
     def test_banco_da_versao_anterior_ganha_a_coluna_nova(self):
         with banco.tx() as con:

@@ -11,7 +11,7 @@ import time
 from . import placa
 from .banco import arquivo, tx
 from .comum import duracao
-from .escalonador import chave
+from .escalonador import chave, familia
 
 DIAS = 30
 MEDIDAS = ("gpu", "vram", "total_mb", "temp", "watts", "cpu", "ram", "nucleos", "disco", "compartilhada")
@@ -180,14 +180,18 @@ def achados(trabalhos):
         if falhas >= 3 and falhas >= 0.3 * len(ts):
             acha("falhas", f"{falhas} de {len(ts)} vezes deu erro ou foi encerrado no meio", "veja o erro antes de pôr na fila de novo")
     saida.sort(key=lambda x: -x[0])
-    # a fila aprende a duração pelo tipo, ou pelo nome depois de 3 vezes: quem não tem nenhum dos dois fica com o chute do --min
-    soltos = [t for ts in grupos.values() if len(ts) < 3 for t in ts
-              if not t["tipo"] and t["estado"] == "fim" and t["minutos"] and t["gasto"]]
+    # a fila aprende a duração pelo tipo, pelo nome e pela família do nome: quem não tem nada disso fica quase só com o chute do --min
+    parentes = {}
+    for ts in grupos.values():
+        for t in ts:
+            parentes[familia(t["nome"]) or t["id"]] = parentes.get(familia(t["nome"]) or t["id"], 0) + 1
+    soltos = [t for ts in grupos.values() if len(ts) < 3 for t in ts if parentes[familia(t["nome"]) or t["id"]] < 3
+              and not t["tipo"] and t["estado"] == "fim" and t["minutos"] and t["gasto"]]
     errou = [t for t in soltos if not 0.5 <= t["gasto"] / 60 / t["minutos"] <= 1.5]
     if len(errou) >= 5 and len(errou) >= 0.25 * len(soltos):
         saida.insert(0, (0, dict(tipo="sem_tipo", trabalho="Estimativas de tempo",
-                              texto=f"{len(errou)} de {len(soltos)} trabalhos de nome único erraram feio o --min, e a fila não aprende com eles",
-                              sugestao="dê o mesmo --tipo aos parecidos: a duração passa a sair do histórico")))
+                              texto=f"{len(errou)} de {len(soltos)} trabalhos sem outro parecido erraram feio o --min, e a fila não tem com que corrigir",
+                              sugestao="dê o mesmo --tipo aos parecidos, ou nomes que só mudem no número")))
     return [a for _, a in saida]
 
 

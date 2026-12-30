@@ -191,8 +191,26 @@ dele mesmo contando a recarga do modelo. Depois ele volta de onde parou.
 - Um trabalho dá a vez no máximo 3 vezes para outros da mesma prioridade, e nunca se o que falta é menor que a recarga.
 - Trabalho travado perde a vez: 5 min parado depois de passar da estimativa, ou 15 min dentro dela. O programa não é morto: aparece no
   `gpu status` como `PARECE TRAVADO`, com o comando para encerrar. Se acordar e usar `vez`, ele espera a vez voltar e continua.
-- A duração sai do ritmo medido no próprio trabalho; sem ele, da mediana dos últimos 10 do mesmo tipo, ou do
-  mesmo nome depois de 3 vezes; sem ela, do `--min`.
+
+### Estimativa
+
+Depois da primeira parte pronta, vale o ritmo medido no próprio trabalho. Antes disso, a previsão começa no `--min` e é corrigida,
+do menos para o mais parecido, e mais quanto mais exemplos houver:
+
+1. pelo quanto os últimos trabalhos com `--min` de tamanho parecido erraram;
+2. pelos últimos 5 da mesma família: nomes iguais sem contar números e parênteses, como `Quadros parte5` e `Quadros parte6`;
+3. pelos últimos 5 do mesmo `--tipo`, ou do mesmo nome.
+
+Medido refazendo a previsão de 697 trabalhos reais, cada um só com o que se sabia quando entrou na fila:
+
+| | Erro mediano | Dentro do dobro ou da metade | Erro médio |
+|---|---|---|---|
+| Só o `--min` | 2,18x | 46% | 1,6 min |
+| Até a versão 1.4 | 1,97x | 51% | 1,7 min |
+| Agora | 1,41x | 75% | 1,1 min |
+
+Quem passa da estimativa aparece com mais um quarto do tempo que já rodou, em vez de 0. Isso só vale para o que é mostrado: ceder,
+carona e travamento continuam contando que o tempo dele acabou.
 
 ### Carona
 

@@ -3,7 +3,7 @@ import time
 
 from .banco import de_carona, jogo_ligado, le, muda, travados, tx
 from .comum import duracao
-from .escalonador import NIVEIS, NOMES, deve_ceder, previsao, resto
+from .escalonador import NIVEIS, NOMES, deve_ceder, falta_provavel, previsao, resto
 from .placa import de_fora, placa, sensores
 
 
@@ -28,7 +28,8 @@ def status(ver_placa=True):
         ate = parou or agora
         falta = resto(rodando, hist, ate)
         r = dict(base(rodando), rodando_ha_s=round(rodando["gasto"] + ate - rodando["trecho"]), congelado=bool(parou),
-                 falta_s=None if falta is None else round(falta), passou_da_estimativa=falta == 0, cede=bool(rodando["cede"]),
+                 falta_s=None if falta is None else round(falta), passou_da_estimativa=falta == 0,
+                 deve_faltar_s=round(falta_provavel(rodando, hist, ate) or 0), cede=bool(rodando["cede"]),
                  parado_ha_s=round(rodando["parado"] or 0),
                  vai_ceder_para=fila[0]["id"] if fila and deve_ceder(rodando, fila[0], hist, agora) else None)
     previstos = [(t, None, None) for t in fila] if desde else previsao(rodando, fila, hist, agora)
@@ -66,7 +67,7 @@ def partes(s):
         partes = f", {t['feitas']} de {t['unidades']}" if t["unidades"] > 1 else ""
         return f"#{t['id']} {t['nome']} (prioridade {t['prioridade']}{partes})"
     if r:
-        falta = "passou da estimativa" if r["passou_da_estimativa"] else f"faltam {duracao(r['falta_s'])}"
+        falta = f"passou da estimativa, deve faltar {duracao(r['deve_faltar_s'])}" if r["passou_da_estimativa"] else f"faltam {duracao(r['falta_s'])}"
         linhas.append(("rodando", f"Rodando: {nome(r)}, há {duracao(r['rodando_ha_s'])}, {falta if r['falta_s'] is not None else 'sem estimativa'}"
                       + ("; congelado pelo modo jogo" if r["congelado"] else "")
                       + (f"; parado há {duracao(r['parado_ha_s'])}" if r["parado_ha_s"] >= 60 else "")

@@ -58,9 +58,10 @@ class Achados(unittest.TestCase):
         self.assertEqual(tipos([feito(1), feito(2, estado="erro"), feito(3, estado="erro"), feito(4, estado="morto")]), ["falhas"])
 
     def test_nomes_que_nao_se_repetem(self):
-        soltos = [feito(i, nome=f"Clipe {i}", minutos=10, gasto=100) for i in range(12)]
+        soltos = [feito(i, nome=f"Clipe {chr(97 + i) * 3}", minutos=10, gasto=100) for i in range(12)]
         self.assertEqual(tipos(soltos), ["sem_tipo"])
         self.assertEqual(tipos([dict(t, tipo="clipe") for t in soltos]), [])
+        self.assertEqual(tipos([dict(t, nome=f"Clipe {t['id']}") for t in soltos]), [])  # só muda o número: a fila aprende
         self.assertEqual(tipos([dict(t, gasto=590) for t in soltos]), [])  # sem tipo, mas a estimativa acertou
 
 

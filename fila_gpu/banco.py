@@ -2,11 +2,10 @@
 import contextlib
 import os
 import sqlite3
-import statistics
 from pathlib import Path
 
 from .comum import RAIZ
-from .escalonador import chave, ordem
+from .escalonador import Historico, chave, ordem
 from .placa import criado
 
 SUMIU = 60  # segundos sem sinal de quem espera até deixar de contar na fila
@@ -67,13 +66,8 @@ def le(con, agora):
             vivos.append(t)
         else:
             muda(con, t["id"], estado="morto", terminou=agora)
-    hist = {}
-    for t in con.execute("""SELECT tipo, nome, gasto / feitas AS seg FROM trabalhos WHERE estado='fim' AND feitas > 0
-                            ORDER BY id DESC LIMIT 400"""):
-        if len(hist.setdefault(chave(t), [])) < 10:
-            hist[chave(t)].append(t["seg"])
-    # o tipo é escolhido para isso; um nome repetido por acaso só vale depois de 3 vezes
-    hist = {k: statistics.median(v) for k, v in hist.items() if len(v) >= 3 or not k.startswith("nome:")}
+    hist = Historico(con.execute("""SELECT tipo, nome, minutos, unidades, feitas, gasto FROM trabalhos WHERE estado='fim' AND feitas > 0
+                                    ORDER BY terminou DESC LIMIT 1000""").fetchall())
     rodando = next((t for t in vivos if t["estado"] == "rodando"), None)
     fila = [t for t in vivos if t["estado"] == "esperando" and agora - t["visto"] < SUMIU]
     return rodando, ordem(fila, hist, agora), hist
