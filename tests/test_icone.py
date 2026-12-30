@@ -1,4 +1,5 @@
 """O ícone da bandeja: o que ele mostra e a garantia de um só. A tela em si não é testada aqui."""
+import gc
 import os
 import queue
 import subprocess
@@ -20,7 +21,11 @@ def trabalho(**k):
 
 
 def estado(**k):
-    return dict(dict(jogo=None, rodando=None, travados=[], fila=[]), **k)
+    return dict(dict(jogo=None, rodando=None, travados=[], fila=[], ultimos=[]), **k)
+
+
+def saiu(id_, estado="fim", **k):
+    return dict(dict(id=id_, nome="Voz", estado=estado, durou_s=900, correu_s=900), **k)
 
 
 class Mostra(unittest.TestCase):
@@ -33,6 +38,38 @@ class Mostra(unittest.TestCase):
         s = estado(rodando=trabalho(nome="x" * 300), travados=[{}], jogo={"ha_s": 1})
         self.assertEqual(len(icone.resumo(s)), 127)
         self.assertTrue(icone.resumo(s).endswith("…, faltam 10 min"))
+
+    def test_resumo_com_sensores(self):
+        s = estado(sensores=dict(usada_mb=11776, total_mb=12288, temp=74), rodando=trabalho(nome="x" * 300))
+        self.assertIn("\nVRAM 11.5 de 12 GB, 74 °C\n", icone.resumo(s))
+        self.assertEqual(len(icone.resumo(s)), 127)
+
+    def test_novidades(self):
+        vistos = set()
+        self.assertEqual(icone.novidades(vistos, estado(ultimos=[saiu(1)], travados=[trabalho(id=9)])), [])  # ao abrir, nada é novo
+        self.assertEqual(icone.novidades(vistos, estado(ultimos=[saiu(1)], travados=[trabalho(id=9)])), [])
+        s = estado(ultimos=[saiu(6, "cancelado"), saiu(5, "erro", durou_s=5, correu_s=5), saiu(4, "morto", durou_s=0), saiu(3, "erro"),
+                            saiu(2), saiu(1)])
+        self.assertEqual([n[0] for n in icone.novidades(vistos, s)], ["Trabalho terminado", "Trabalho deu erro", "Trabalho encerrado no meio"])
+        self.assertEqual(icone.novidades(vistos, s), [])
+        self.assertEqual(icone.novidades(vistos, estado(ultimos=[saiu(7, durou_s=30)])), [])  # curto
+        self.assertEqual([n[0] for n in icone.novidades(vistos, estado(travados=[trabalho(id=9)]))], ["Parece travado"])
+
+    def test_novidades_com_a_fila_vazia_no_comeco(self):
+        vistos = set()
+        icone.novidades(vistos, estado())
+        self.assertEqual(len(icone.novidades(vistos, estado(ultimos=[saiu(1)]))), 1)
+
+    def test_tracos(self):
+        self.assertEqual(icone.tracos([(0, 50), (50, 0), (60, 100)], 100, 100, 10, segundos=100), [[50, 10, 60, 0]])  # o ponto solto some
+        self.assertEqual(icone.tracos([(-50, 50), (-40, 50)], 100, 100, 10, segundos=100), [])
+
+    def test_linhas_do_historico(self):
+        t = dict(id=3, nome="Voz", estado="fim", vram=2048, pico=None, minutos=2, gasto=60, chegou=0, comecou=30, terminou=90, medicao=dict(gpu=71.6))
+        linha = icone.linhas_historico([t])["3"]
+        self.assertEqual((linha[0], linha[1], *linha[3:]), ("#3 Voz", "ok", "30 s", "2 min", "1 min", "2.0", "–", "72%"))
+        fora = icone.linhas_historico([dict(t, estado="cancelado", comecou=None, gasto=0, medicao=None)])["3"]
+        self.assertEqual((fora[1], fora[3], fora[5], fora[8]), ("cancelado", "–", "–", "–"))
 
     def test_cor(self):
         self.assertEqual(icone.cor(estado()), icone.CINZA)
@@ -72,6 +109,8 @@ class BotaoJogo(ComProcessos):
             j.tk.destroy()
         except Exception:  # já fechada pelo Sair
             pass
+        j.__dict__.clear()
+        gc.collect()  # aqui, e não numa outra linha de execução: o Tcl derruba o processo
 
     def anda(self, j, cond, seg=10):
         fim = time.time() + seg
@@ -125,6 +164,59 @@ class BotaoJogo(ComProcessos):
         avisa.assert_called_once_with("Não consegui ligar o modo jogo: banco ocupado")
         j.icone.tira.assert_called_once()
         abre.assert_called_once()
+
+
+class Abas(BotaoJogo):
+    test_texto = test_um_clique_liga_e_outro_desliga = test_erro_aparece_e_sair_espera_terminar = None
+
+    def test_botoes_mexem_no_trabalho_escolhido(self):
+        self.solta("with vez('dono', minutos=9, cede=False):\n    nota('dono')\n    ate('vai')\n")
+        self.ate(lambda: self.linhas() == ["dono"])
+        for n in "ab":
+            self.solta(f"from fila_gpu import Cancelado\ntry:\n    with vez('{n}', minutos=1): nota('{n}')\nexcept Cancelado: nota('fora')\n")
+            self.ate(lambda: len(consulta.status()["fila"]) == "ab".index(n) + 1)
+        j = self.janela()
+        j.mostra(consulta.status())
+        self.assertEqual(str(j.acoes[0].cget("state")), "disabled")
+        b = next(i for i in j.lista.get_children() if j.lista.set(i, "nome").endswith(" b"))
+        j.lista.selection_set(b)
+        j.tk.update()
+        self.assertEqual(str(j.acoes[0].cget("state")), "normal")
+        j._atende()
+        j.acoes[0].invoke()
+        self.anda(j, lambda: "é o próximo" in j.feito.cget("text"))
+        j.mostra(consulta.status())
+        self.assertEqual((j.lista.get_children()[0], j.lista.selection()), (b, (b,)))  # mudou de lugar e continua escolhido
+        j.pergunta = lambda *_, **__: False
+        j.acoes[2].invoke()
+        self.assertEqual(len(consulta.status()["fila"]), 2)
+        j.pergunta = lambda *_, **__: True
+        j.acoes[2].invoke()
+        self.anda(j, lambda: "saiu da fila" in j.feito.cget("text"))
+        j.mostra(consulta.status())
+        self.assertEqual((len(j.lista.get_children()), str(j.acoes[0].cget("state"))), (1, "disabled"))
+        with open(self.diario, "a") as d:
+            d.write("vai\n")
+        self.fecha()
+
+    def test_historico_e_otimizar(self):
+        j = self.janela()
+        for i, nome in enumerate(("historico", "otimizar", "agora")):
+            j.abas.select((i + 1) % 3)
+            j.tk.update()
+            self.assertEqual(j.consulta.aba, nome)
+        linha = ("#1 Voz", "erro", "", "", "", "", "", "", "")
+        j._mostra_historico({"1": linha, "2": linha})
+        j._mostra_historico({"3": linha, "2": linha})
+        self.assertEqual(j.passados.get_children(), ("3", "2"))
+        j._mostra_otimizar("topo", [dict(trabalho="Voz", texto="pede muito", sugestao="use --vram 1000")])
+        self.assertEqual(j.dicas.get("1.0", "end").split("\n")[:4], ["topo", "Voz", "Pede muito.", "→ use --vram 1000"])
+
+    def test_avisos_ligam_e_desligam(self):
+        self.assertTrue(icone.avisos())
+        self.assertFalse(icone.avisos(False))
+        self.assertFalse(icone.avisos())
+        self.assertTrue(icone.avisos(True))
 
 
 class ComWindows(unittest.TestCase):

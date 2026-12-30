@@ -4,7 +4,7 @@ import json
 import os
 import sys
 
-from . import instalar, jogo
+from . import instalar, jogo, telemetria
 from .comum import Cancelado, diz
 from .consulta import ajusta, status, texto
 from .escalonador import NIVEIS
@@ -15,6 +15,9 @@ def _opcoes():
     ap = argparse.ArgumentParser(prog="gpu", description="Fila da placa de vídeo.")
     sub = ap.add_subparsers(dest="acao", required=True, metavar="ação")
     a = sub.add_parser("status", help="o que roda, quanto falta e quem espera")
+    a.add_argument("--json", action="store_true")
+    a = sub.add_parser("relatorio", help="o que dá para otimizar, pelo que os trabalhos já feitos mediram")
+    a.add_argument("--dias", type=int, default=telemetria.DIAS, help="período analisado (padrão %(default)s)")
     a.add_argument("--json", action="store_true")
     a = sub.add_parser("run", help="espera a vez e roda: gpu run --nome X --min 10 -- comando")
     a.add_argument("--nome", required=True)
@@ -37,7 +40,7 @@ def _opcoes():
         a.add_argument("--pasta", default=instalar.PASTA, help="onde fica o atalho; precisa estar no PATH (padrão %(default)s)")
         a.add_argument("--so-atalho", action="store_true", help="não mexe no Claude Code")
     sub.add_parser("mcp", help="servidor MCP das sessões do Claude")
-    a = sub.add_parser("icone", help="ícone na bandeja do Windows; dois cliques abrem a fila numa janela")
+    a = sub.add_parser("icone", help="ícone na bandeja do Windows; um clique abre a fila numa janela")
     a.add_argument("--com-windows", action=argparse.BooleanOptionalAction, help="passa a abrir junto com o Windows, ou deixa de abrir")
     sub.add_parser("bandeja")  # uso interno do icone: o processo que fica aberto
     sub.add_parser("vigia")  # uso interno do modo jogo; "trava", o hook, é tratada no gpu.py
@@ -69,6 +72,13 @@ def main(argv=None):
     if o.acao == "status":
         s = status()
         print(json.dumps(s, ensure_ascii=False, indent=2) if o.json else texto(s))
+        return 0
+    if o.acao == "relatorio":
+        if o.json:
+            resumo, achados = telemetria.analise(o.dias)
+            print(json.dumps(dict(resumo=resumo, achados=achados), ensure_ascii=False, indent=2))
+        else:
+            print(telemetria.relatorio(o.dias))
         return 0
     if o.acao == "run":
         comando = o.comando[1:] if o.comando[:1] == ["--"] else o.comando

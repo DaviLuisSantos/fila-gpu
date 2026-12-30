@@ -184,6 +184,60 @@ def placa():
     except Exception:
         return None
 
+
+class _Memoria(ctypes.Structure):  # nvmlMemory_v2_t
+    _fields_ = [("versao", ctypes.c_uint)] + [(c, ctypes.c_ulonglong) for c in ("total", "reservada", "livre", "usada")]
+
+
+_nvml = None  # (biblioteca, placa) depois da primeira leitura
+
+
+def sensores():
+    """dict(usada_mb, total_mb, uso_pct, temp, watts) direto da biblioteca da NVIDIA, sem abrir o nvidia-smi, ou None."""
+    global _nvml
+    if os.environ.get("FILA_GPU_PLACA"):
+        usada, total, uso = placa()
+        return dict(usada_mb=usada, total_mb=total, uso_pct=uso, temp=None, watts=None)
+    try:
+        if not _nvml:
+            n, h = ctypes.WinDLL("nvml"), ctypes.c_void_p()
+            if n.nvmlInit_v2() or n.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(h)):
+                return None
+            _nvml = n, h
+        n, h = _nvml
+        m, uso, temp, mw = _Memoria(), (ctypes.c_uint * 2)(), ctypes.c_uint(), ctypes.c_uint()
+        m.versao = ctypes.sizeof(m) | 2 << 24
+        if n.nvmlDeviceGetMemoryInfo_v2(h, ctypes.byref(m)) or n.nvmlDeviceGetUtilizationRates(h, uso):
+            _nvml = None  # driver reiniciado: abre de novo na próxima
+            return None
+        return dict(usada_mb=round(m.usada / 2**20), total_mb=round(m.total / 2**20), uso_pct=uso[0],
+                    temp=None if n.nvmlDeviceGetTemperature(h, 0, ctypes.byref(temp)) else temp.value,
+                    watts=None if n.nvmlDeviceGetPowerUsage(h, ctypes.byref(mw)) else mw.value / 1000)
+    except (OSError, AttributeError):  # sem driver, ou um antigo demais
+        return None
+
+
+def tempo_do_sistema():
+    """(tempo ocioso, tempo total) somados de todos os núcleos, desde que o Windows ligou."""
+    t = [wintypes.FILETIME() for _ in range(3)]
+    ctypes.WinDLL("kernel32").GetSystemTimes(*map(ctypes.byref, t))
+    ocioso, nucleo, usuario = (x.dwHighDateTime << 32 | x.dwLowDateTime for x in t)
+    return ocioso, nucleo + usuario  # o do núcleo já inclui o ocioso
+
+
+def ram_usada():
+    """MB de RAM em uso no computador."""
+    m = (ctypes.c_ulonglong * 8)()  # MEMORYSTATUSEX: tamanho e % no primeiro, depois total e livre
+    m[0] = ctypes.sizeof(m)
+    ctypes.WinDLL("kernel32").GlobalMemoryStatusEx(m)
+    return (m[1] - m[2]) / 2**20
+
+
+def compartilhada_por_processo():
+    """{pid: MB de RAM usados como memória da placa}."""
+    return {p: v / 2**20 for p, v in _contador(r"\GPU Process Memory(*)\Shared Usage").items()}
+
+
 def _dados_pid(pid, modelo):
     """RAM residente e argumento do modelo. Nunca devolve a linha de comando inteira."""
     k = _k32()
@@ -241,9 +295,9 @@ def _nome_ollama(arquivo):
 def detalha_fora(fora):
     if not fora:
         return
-    compartilhada = _contador(r"\GPU Process Memory(*)\Shared Usage")
+    compartilhada = compartilhada_por_processo()
     for item in fora:
         pid = item["pid"]
         ram, modelo = _dados_pid(pid, DE_MODELO.match(item["nome"].split(" (")[0]))
         item.update(modelo=modelo, ram_mb=ram,
-                    compartilhada_mb=compartilhada[pid] / 2**20 if pid in compartilhada else None)
+                    compartilhada_mb=compartilhada.get(pid))

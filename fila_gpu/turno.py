@@ -6,7 +6,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import travado, voicestudio
+from . import telemetria, travado, voicestudio
 from .banco import de_carona, jogo_ligado, le, muda, precisa, travados, tx
 from .comum import SEM_JANELA, VAR, Cancelado, diz, duracao
 from .escalonador import NIVEIS, carona, curto_perto_de, deve_ceder, previsao
@@ -65,7 +65,7 @@ class vez:
         self.dados = dict(nome=nome, tipo=tipo, unidades=max(1, unidades), minutos=minutos, prioridade=NIVEIS[prioridade],
                           cede=int(cede), custo=custo, vram=vram, frente=time.time() if frente else 0)
         self.id = None  # None também quando a vez já é do processo pai
-        self._mede = None  # evento que encerra a medição do pico de memória
+        self._mede = None  # evento que encerra a medição do trabalho
 
     def __enter__(self):
         if self._herdada():
@@ -212,21 +212,43 @@ class vez:
 
     def _comeca(self):
         os.environ[VAR] = str(self.id)
-        if not self._mede and not self.usa_voicestudio:  # a memória do Voice Studio é de outro processo
+        if not self._mede:
             self._mede = threading.Event()
-            threading.Thread(target=self._mede_pico, daemon=True).start()
+            threading.Thread(target=self._mede_sempre, daemon=True).start()
 
-    def _mede_pico(self):
-        """Anota o máximo de memória que o trabalho usou, para os próximos parecidos."""
-        pico = 0
-        while not self._mede.wait(1):
+    def _em_uso(self):
+        """Está com a placa agora? Quem deu a vez, travou ou foi congelado pelo modo jogo não é medido."""
+        with tx(so_tranca=True) as con:
+            t = con.execute("SELECT estado, pid FROM trabalhos WHERE id=?", (self.id,)).fetchone()
+            return t["estado"] in ("rodando", "carona") and not con.execute("SELECT 1 FROM congelados WHERE pid=?", (t["pid"],)).fetchone()
+
+    def _mede_sempre(self):
+        """Anota o máximo de memória que o trabalho usou, para os próximos parecidos, e a telemetria de tempos em tempos."""
+        pico, medidor, limpou, amostra = 0, telemetria.Medidor(), False, 0
+        a_cada = float(os.environ.get("FILA_GPU_AMOSTRA", 5))
+        while not self._mede.wait(min(1, a_cada)):
             try:
-                mb = vram_da_familia(self.pid)
+                mb = 0 if self.usa_voicestudio else vram_da_familia(self.pid)  # a memória do Voice Studio é de outro processo
                 if mb > pico + 50 and mb > 300:  # abaixo disso é só a janela, ou o modelo está em outro programa
                     pico = mb
                     with tx() as con:
                         muda(con, self.id, pico=round(pico))
             except Exception:  # medir nunca derruba o trabalho
+                pass
+            try:
+                if time.time() - amostra < (a_cada if medidor.antes else 0):
+                    continue
+                amostra = time.time()
+                if not self._em_uso():
+                    medidor.antes = None  # o tempo parado não entra na conta
+                    continue
+                m = medidor.mede(self.pid)
+                if m:
+                    telemetria.grava(self.id, *m)
+                if not limpou:
+                    limpou = True
+                    telemetria.limpa()
+            except Exception:
                 pass
 
     def progresso(self, n=1):

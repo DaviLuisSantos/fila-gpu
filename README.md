@@ -70,6 +70,7 @@ Não mova a pasta depois de instalar: a fila mora nela. Se mover, rode `instalar
 
 ```text
 gpu status                                     o que roda, quanto falta, quem espera
+gpu relatorio                                  o que dá para otimizar, pelo que os trabalhos já feitos mediram
 gpu icone                                      ícone na bandeja; um clique abre a fila numa janela
 gpu icone --com-windows                        o mesmo, e passa a abrir junto com o Windows
 gpu run --nome "Treino X" --min 40 -- comando  entra na fila, espera e roda
@@ -99,16 +100,33 @@ Opções do `gpu run`:
 
 - O número indica quantos esperam. Sem espera, o traço indica inatividade, ▶ execução, ‖ modo jogo e ! possível travamento. Verde: tem trabalho rodando; cinza: nada rodando; laranja: modo jogo; vermelho: algum
   parece travado.
-- O mouse parado em cima mostra o que roda e quanto falta.
-- Um clique abre uma janela com o mesmo que o `gpu status`, atualizada a cada 3 s. F5 atualiza na hora. Esc oculta a janela e mantém o ícone.
+- O mouse parado em cima mostra VRAM, temperatura, o que roda e quanto falta.
+- Um aviso do Windows aparece quando um trabalho de 10 min ou mais termina, quando um de 1 min ou mais dá erro ou é encerrado, e
+  quando algum parece travado. Clicar nele abre a janela. O botão direito desliga e liga os avisos.
+- Um clique abre a janela, atualizada a cada 3 s. F5 atualiza na hora. Esc oculta a janela e mantém o ícone. Ela tem três abas:
+  - **Agora**: o que roda, dez minutos de uso da GPU e da VRAM em gráfico, e a fila. Escolha um trabalho que espera para passá-lo na
+    frente, mudar a prioridade ou tirá-lo da fila.
+  - **Histórico**: os últimos 200, com espera, tempo previsto e real, memória pedida e usada.
+  - **Otimizar**: o mesmo que o `gpu relatorio`.
 - Fora da fila, cada linha mostra um PID a partir de 1000 MB de VRAM dedicada. O nome vem do alias, arquivo do modelo ou manifesto do Ollama. GPU compartilhada é RAM usada pela GPU, inclusive em uso normal. RAM residente inclui páginas do processo em memória física. Não some as colunas nem atribua toda a RAM ao estouro da VRAM. Um traço indica leitura indisponível.
 - O botão no alto da janela liga e desliga o modo jogo. Ligar pode levar até 45 s, enquanto quem está rodando solta a memória.
-- Botão direito: Abrir, Ligar ou Desligar modo jogo, e Sair.
+- Botão direito: Abrir, Ligar ou Desligar modo jogo, avisos e Sair.
 
 O Windows costuma esconder ícones novos na setinha `^`; arraste para a barra se quiser vê-lo sempre. Rodar `gpu icone` de novo só
 abre a janela. O ícone não entra na fila nem usa a placa.
 
 Para abrir junto com o Windows: `gpu icone --com-windows`. Para deixar de abrir: `gpu icone --no-com-windows`.
+
+### Telemetria e relatório
+
+A cada 5 s, cada trabalho que está com a placa anota uso, VRAM, temperatura e consumo da GPU, processador e RAM do computador, e o
+processador, o disco e a memória compartilhada dele mesmo. Fica só neste computador, em `estado/telemetria.db`: as amostras por 30
+dias, o resumo de cada trabalho para sempre.
+
+`gpu relatorio` (`--dias 7`, `--json`) aponta memória pedida demais ou de menos, placa ociosa e o provável gargalo, temperatura
+alta, trabalhos que falham muito e estimativas que a fila não tem como corrigir. Só sugere: não muda nada sozinho.
+
+Uso, VRAM, temperatura e consumo são da placa inteira, então incluem quem roda de carona ou fora da fila.
 
 ### No Claude Code
 
@@ -230,6 +248,7 @@ fila_gpu/
   jogo.py               modo jogo
   placa.py              Windows e NVIDIA: processos, memória por processo, congelar
   consulta.py           status, frente, prioridade, cancelar
+  telemetria.py         o que cada trabalho mede de si mesmo, e o relatório
   icone.py              o ícone da bandeja e a janela
   trava.py              o hook do Claude Code
   mcp.py  cli.py        as duas portas de entrada

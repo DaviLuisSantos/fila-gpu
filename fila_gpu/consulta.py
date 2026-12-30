@@ -4,7 +4,7 @@ import time
 from .banco import de_carona, jogo_ligado, le, muda, travados, tx
 from .comum import duracao
 from .escalonador import NIVEIS, NOMES, deve_ceder, previsao, resto
-from .placa import de_fora, placa
+from .placa import de_fora, placa, sensores
 
 
 def status(ver_placa=True):
@@ -13,10 +13,11 @@ def status(ver_placa=True):
     with tx() as con:
         rodando, fila, hist = le(con, agora)
         juntos, presos = de_carona(con), travados(con)
-        ultimos = [dict(t) for t in con.execute("""SELECT id, nome, estado, gasto, terminou, vram, pico FROM trabalhos
+        ultimos = [dict(t) for t in con.execute("""SELECT id, nome, estado, gasto, comecou, terminou, vram, pico FROM trabalhos
                    WHERE estado NOT IN ('rodando', 'carona', 'travado', 'esperando') ORDER BY terminou DESC LIMIT 5""")]
         desde, gelo = jogo_ligado(con), [dict(c) for c in con.execute("SELECT * FROM congelados")]
     p = placa() if ver_placa else None
+    extra = sensores() if p else None
 
     def base(t):
         return dict(id=t["id"], nome=t["nome"], prioridade=NOMES[t["prioridade"]], unidades=t["unidades"], feitas=t["feitas"],
@@ -33,7 +34,7 @@ def status(ver_placa=True):
     previstos = [(t, None, None) for t in fila] if desde else previsao(rodando, fila, hist, agora)
     return dict(
         jogo=desde and dict(ha_s=round(agora - desde), congelados=[f"{c['nome']} (PID {c['pid']})" for c in gelo]),
-        placa=p and dict(usada_mb=p[0], total_mb=p[1], uso_pct=p[2]), rodando=r,
+        placa=p and dict(usada_mb=p[0], total_mb=p[1], uso_pct=p[2], temp=extra and extra["temp"], watts=extra and extra["watts"]), rodando=r,
         de_carona=[dict(base(t), rodando_ha_s=round(agora - t["trecho"])) for t in juntos],
         travados=[dict(base(t), parado_ha_s=round((t["parado"] or 0) + agora - (t["medido"] or agora))) for t in presos],
         fila=[dict(base(t), espera_ha_s=round(agora - t["chegou"]), motivo=t["motivo"],
@@ -42,6 +43,7 @@ def status(ver_placa=True):
         fora_da_fila=[dict(nome=n, pid=pid, mb=mb) for n, pid, mb in
                       (de_fora([t["pid"] for t in [rodando, *juntos, *presos] if t]) if ver_placa else [])],
         ultimos=[dict(id=t["id"], nome=t["nome"], estado=t["estado"], durou_s=round(t["gasto"]),
+                      correu_s=round(t["terminou"] - t["comecou"]) if t["comecou"] else 0,
                       ha_s=round(agora - t["terminou"]), pediu_mb=t["vram"], pico_mb=t["pico"]) for t in ultimos])
 
 
@@ -57,7 +59,8 @@ def partes(s):
                       + (f". Congelados: {', '.join(s['jogo']['congelados'])}" if s["jogo"]["congelados"] else "")))
     if s["placa"]:
         p = s["placa"]
-        linhas.append(("placa", f"Placa: {p['usada_mb'] / 1024:.1f} de {p['total_mb'] / 1024:.0f} GB, {p['uso_pct']}% de uso"))
+        linhas.append(("placa", f"Placa: {p['usada_mb'] / 1024:.1f} de {p['total_mb'] / 1024:.0f} GB, {p['uso_pct']}% de uso"
+                      + (f", {p['temp']} °C" if p["temp"] else "") + (f", {p['watts']:.0f} W" if p["watts"] else "")))
 
     def nome(t):
         partes = f", {t['feitas']} de {t['unidades']}" if t["unidades"] > 1 else ""

@@ -5,20 +5,26 @@ jogo; não entra na fila."""
 import ctypes
 import queue
 import sys
+from collections import deque
 import threading
 import time
 import winreg
 from ctypes import wintypes
 from pathlib import Path
 
-from . import jogo
+from . import jogo, telemetria
+from .banco import arquivo
 from .comum import RAIZ, duracao, em_segundo_plano
-from .placa import detalha_fora
-from .consulta import partes, status
+from .consulta import ajusta, partes, status
+from .escalonador import NIVEIS
+from .placa import detalha_fora, sensores
 
 NOME = "fila-gpu-icone"  # classe da janela invisível e nome da trava de "um ícone só"
 INICIO = r"Software\Microsoft\Windows\CurrentVersion\Run"  # o que o Windows abre quando você entra, só para este usuário
-FECHADA, ABERTA = 10, 3  # segundos entre consultas; com a janela fechada nem a placa é consultada
+FECHADA, ABERTA = 10, 3  # segundos entre consultas; com a janela fechada só os sensores são lidos
+LONGO = 10 * 60  # segundos de trabalho a partir dos quais vale avisar que terminou
+CURTO = 60       # abaixo disso, um erro não vira aviso
+JANELA_GRAFICO = 10 * 60
 VERDE, CINZA, LARANJA, VERMELHO = (22, 128, 60), (95, 99, 104), (194, 94, 0), (200, 30, 30)
 DIGITOS = ("75557", "26227", "71747", "71717", "55711", "74717", "74757", "71111", "75757", "75717")  # 3x5, cada algarismo é uma linha, em binário
 
@@ -33,6 +39,9 @@ def resumo(s):
     """O texto ao passar o mouse; o Windows corta em 127 caracteres."""
     r, n = s["rodando"], len(s["fila"])
     linhas = ["Fila da GPU: " + (f"{n} esperando" if n else "ninguém esperando")]
+    p = s.get("sensores")
+    if p:
+        linhas.append(f"VRAM {p['usada_mb'] / 1024:.1f} de {p['total_mb'] / 1024:.0f} GB" + (f", {p['temp']} °C" if p["temp"] else ""))
     if s["jogo"]:
         linhas.append("Modo jogo ligado")
     if s["travados"]:
@@ -65,6 +74,71 @@ def tabela(s):
     return [(f"{i}º", f"#{t['id']} {t['nome']}", t["prioridade"],
              *((t["motivo"], "") if t["motivo"] else (duracao(t["comeca_em_s"]), duracao(t["termina_em_s"]))))
             for i, t in enumerate(s["fila"], 1)]
+
+
+def novidades(vistos, s):
+    """[(título, texto, gravidade)] do que aconteceu desde a última leitura. Atualiza `vistos`; a primeira leitura não avisa."""
+    primeira, saida = not vistos, []
+    for t in reversed(s["ultimos"]):
+        durou = t["durou_s"] or t["correu_s"]  # quem morre no meio não chega a somar o tempo
+        if ("saiu", t["id"]) not in vistos and t["estado"] != "cancelado":
+            if t["estado"] == "fim" and durou >= LONGO:
+                saida.append(("Trabalho terminado", f"{t['nome']}, em {duracao(durou)}", 1))
+            elif t["estado"] == "erro" and durou >= CURTO:
+                saida.append(("Trabalho deu erro", f"{t['nome']}, depois de {duracao(durou)}", 3))
+            elif t["estado"] == "morto" and durou >= CURTO:
+                saida.append(("Trabalho encerrado no meio", f"{t['nome']}, depois de {duracao(durou)}", 2))
+        vistos.add(("saiu", t["id"]))
+    presos = {("travado", t["id"]) for t in s["travados"]}
+    saida += [("Parece travado", f"{t['nome']}: a vez passou adiante e o programa continua aberto", 2)
+              for t in s["travados"] if ("travado", t["id"]) not in vistos]
+    vistos.difference_update({v for v in vistos if v[0] == "travado"} - presos)  # se travar de novo, avisa de novo
+    vistos.update(presos | {("lido", 0)})
+    return [] if primeira else saida
+
+
+def _sem_avisos():
+    return arquivo().with_name("sem-avisos")
+
+
+def avisos(ligar=None):
+    """Os avisos da bandeja estão ligados? Com ligar, muda antes; a escolha fica guardada na pasta estado."""
+    marca = _sem_avisos()
+    if ligar:
+        marca.unlink(missing_ok=True)
+    elif ligar is not None:
+        marca.parent.mkdir(parents=True, exist_ok=True)
+        marca.touch()
+    return not marca.exists()
+
+
+def linhas_historico(ts):
+    """{id: colunas} da aba Histórico."""
+    def gb1(mb):
+        return f"{mb / 1024:.1f}" if mb else "–"
+    saida = {}
+    for t in ts:
+        m, durou = t["medicao"], t["gasto"] or (t["terminou"] - t["comecou"] if t["comecou"] else 0)
+        uso = m and m["gpu"]
+        saida[str(t["id"])] = (
+            f"#{t['id']} {t['nome']}", {"fim": "ok"}.get(t["estado"], t["estado"]), time.strftime("%d/%m %H:%M", time.localtime(t["terminou"])),
+            duracao(t["comecou"] - t["chegou"]) if t["comecou"] else "–", duracao(t["minutos"] * 60) if t["minutos"] else "–",
+            duracao(durou) if durou else "–", gb1(t["vram"]), gb1(t["pico"]), "–" if uso is None else f"{uso:.0f}%")
+    return saida
+
+
+def tracos(pontos, agora, larg, alt, segundos=JANELA_GRAFICO, buraco=30):
+    """[[x, y, x, y, …]] de pontos (quando, 0 a 100): um traço por período sem interrupção."""
+    saida, antes = [], None
+    for quando, valor in pontos:
+        x = larg * (1 - (agora - quando) / segundos)
+        if x < 0:
+            continue
+        if antes is None or quando - antes > buraco:
+            saida.append([])
+        saida[-1] += [x, alt * (1 - min(100, max(0, valor)) / 100)]
+        antes = quando
+    return [t for t in saida if len(t) > 2]
 
 
 def botao_jogo(ligado, mudando=None):
@@ -101,6 +175,7 @@ def desenho(n, fundo):
 
 _PROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
 CLIQUE, ABRIR, FECHAR = 0x8001, 0x8002, 0x0010  # WM_APP+1, WM_APP+2, WM_CLOSE
+CLICOU_NO_AVISO = 0x0405  # NIN_BALLOONUSERCLICK
 
 
 class _Classe(ctypes.Structure):
@@ -178,12 +253,22 @@ class Icone(threading.Thread):
             if velho:
                 self.u.DestroyIcon(velho)
 
+    def avisa(self, titulo, texto, gravidade):
+        """Um aviso do Windows. gravidade: 1 informação, 2 atenção, 3 erro."""
+        with self.trava:
+            self.a.titulo, self.a.info, self.a.info_tipo = titulo[:63], texto[:255], gravidade
+            self.a.tem = 7 | 0x10  # NIF_INFO
+            self.shell.Shell_NotifyIconW(1, self.a)
+            self.a.tem = 7
+
     def _menu(self):
         m, onde = self.u.CreatePopupMenu(), wintypes.POINT()
         self.u.AppendMenuW(m, 0, 1, "Abrir")
         texto, pode = botao_jogo(self.jogo, self.mudando)
         ligar = not self.jogo  # o que o texto promete, mesmo que a fila mude com o menu aberto
         self.u.AppendMenuW(m, 0 if pode else 1, 3, texto)  # 1: cinza
+        avisando = avisos()
+        self.u.AppendMenuW(m, 8 if avisando else 0, 4, "Avisar quando terminar ou der problema")  # 8: marcado
         self.u.AppendMenuW(m, 0, 2, "Sair")
         self.u.SetMenuDefaultItem(m, 1, 0)
         self.u.GetCursorPos(ctypes.byref(onde))
@@ -191,10 +276,13 @@ class Icone(threading.Thread):
         escolha = self.u.TrackPopupMenu(m, 0x0102, onde.x, onde.y, 0, self.a.janela, None)  # devolve a escolha; botão direito vale
         self.u.DestroyMenu(m)
         if escolha:
-            self.pedidos.put({1: "abrir", 2: "sair", 3: ("jogo", ligar)}[escolha])
+            if escolha == 4:
+                avisos(not avisando)
+            else:
+                self.pedidos.put({1: "abrir", 2: "sair", 3: ("jogo", ligar)}[escolha])
 
     def _recebe(self, janela, msg, w, l):
-        if msg == ABRIR or msg == CLIQUE and l == 0x0202:  # WM_LBUTTONUP
+        if msg == ABRIR or msg == CLIQUE and l in (0x0202, CLICOU_NO_AVISO):  # WM_LBUTTONUP
             self.u.SetForegroundWindow(janela)  # o clique dá a este processo o direito de vir para a frente
             self.pedidos.put("abrir")
         elif msg == CLIQUE and l == 0x0205:  # WM_RBUTTONUP
@@ -231,19 +319,40 @@ class Consulta(threading.Thread):
     def __init__(self, icone, pedidos):
         super().__init__(daemon=True)
         self.icone, self.pedidos, self.aberta, self.ja = icone, pedidos, False, threading.Event()
+        self.aba, self.vistos = "agora", set()
+        self.pontos = deque(maxlen=JANELA_GRAFICO // ABERTA + 1)  # (quando, % da placa, % da VRAM)
+
+    def _le_aba(self):
+        if self.aba == "historico":
+            self.pedidos.put(("historico", linhas_historico(telemetria.historico())))
+        elif self.aba == "otimizar":
+            self.pedidos.put(("otimizar", *telemetria.analise()))
 
     def run(self):
+        try:
+            self.pontos.extend(telemetria.recentes(JANELA_GRAFICO))  # o ícone acabou de abrir: começa do que já foi medido
+        except Exception:
+            pass
         while True:
             self.ja.clear()
             aberta = self.aberta
             try:
                 s = status(ver_placa=aberta)
+                s["sensores"] = p = s["placa"] or sensores()
+                if p and p["total_mb"]:
+                    self.pontos.append((time.time(), p["uso_pct"], 100 * p["usada_mb"] / p["total_mb"]))
+                s["pontos"] = list(self.pontos)
                 if aberta:
                     detalha_fora(s["fora_da_fila"])
                 self.icone.jogo = bool(s["jogo"])
                 self.icone.mostra(len(s["fila"]), cor(s), resumo(s))
+                novas = novidades(self.vistos, s)
+                if novas and avisos():
+                    for n in novas[-3:]:
+                        self.icone.avisa(*n)
                 if aberta:
                     self.pedidos.put(s)
+                    self._le_aba()
             except Exception as e:  # banco ocupado ou com defeito: avisa e tenta de novo
                 self.icone.mostra((self.icone.visto or (0,))[0], CINZA, f"Fila da GPU: não consegui ler ({e})"[:127])
                 self.pedidos.put(e)
@@ -255,14 +364,15 @@ class Consulta(threading.Thread):
 class Janela:
     def __init__(self, icone, pedidos):
         import tkinter as tk
-        from tkinter import font, ttk
+        from tkinter import font, messagebox, ttk
+        self.pergunta = messagebox.askyesno
         self.icone, self.pedidos, self.saindo, self.erro = icone, pedidos, False, ""
         self.tk = tk.Tk()
         self.tk.withdraw()
         self.tk.title("Fila da GPU")
         self.px = self.tk.winfo_fpixels("1i") / 96  # escala da tela
-        self.tk.geometry(f"{round(820 * self.px)}x{round(640 * self.px)}")
-        self.tk.minsize(round(560 * self.px), round(380 * self.px))
+        self.tk.geometry(f"{round(900 * self.px)}x{round(680 * self.px)}")
+        self.tk.minsize(round(640 * self.px), round(460 * self.px))
         self.tk.protocol("WM_DELETE_WINDOW", self.fecha)
         self.tk.bind("<Escape>", lambda _: self.fecha())
         normal = font.nametofont("TkDefaultFont")
@@ -278,12 +388,19 @@ class Janela:
         estilo.configure("Horizontal.TProgressbar", background="#087d68", troughcolor="#dce5ee", borderwidth=0)
         estilo.configure("TButton", background="#183955", foreground="white")
         estilo.map("TButton", background=[("disabled", "#56687b"), ("active", "#255478")])
+        estilo.configure("Acao.TButton", background="#e2eaf3", foreground="#16283e", padding=(round(10 * self.px), round(3 * self.px)))
+        estilo.map("Acao.TButton", background=[("disabled", "#eef2f7"), ("active", "#cfdcea")], foreground=[("disabled", "#8a97a5")])
+        estilo.map("Treeview", background=[("selected", "#cfe3f7")], foreground=[("selected", "#16283e")])
+        estilo.configure("TNotebook", borderwidth=0, tabmargins=0)
+        estilo.configure("TNotebook.Tab", background="#e2eaf3", padding=(round(16 * self.px), round(6 * self.px)))
+        estilo.map("TNotebook.Tab", background=[("selected", "#f3f6fa")], foreground=[("!selected", "#5f6368")],
+                   padding=[("selected", (round(16 * self.px), round(6 * self.px)))], expand=[("selected", (0, 0, 0, 0))])
         self.tk.bind("<F5>", lambda _: self.consulta.ja.set())
         f = ttk.Frame(self.tk, padding=round(14 * self.px))
         f.pack(fill="both", expand=True)
 
         def rotulo(**k):
-            r = ttk.Label(f, justify="left", **k)
+            r = ttk.Label(agora, justify="left", **k)
             r.pack(fill="x", pady=(0, round(6 * self.px)))
             return r
         self.alerta = ttk.Label(f, justify="left", foreground="#b3261e")  # só ocupa espaço quando há o que avisar
@@ -293,14 +410,30 @@ class Janela:
         self.botao.pack(side="right", anchor="n", padx=(round(12 * self.px), 0))
         self.nome = ttk.Label(self.topo, justify="left", font=grande)
         self.nome.pack(side="left", fill="x", expand=True)
-        self.barra = ttk.Progressbar(f, maximum=100)
+        self.abas = ttk.Notebook(f)
+        self.abas.pack(fill="both", expand=True)
+        agora, historico, otimizar = (ttk.Frame(self.abas, padding=(0, round(10 * self.px), 0, 0)) for _ in range(3))
+        for quadro, nome in ((agora, "Agora"), (historico, "Histórico"), (otimizar, "Otimizar")):
+            self.abas.add(quadro, text=nome)
+        self.abas.bind("<<NotebookTabChanged>>", self._mudou_aba)
+        self.barra = ttk.Progressbar(agora, maximum=100)
         self.barra.pack(fill="x", pady=(0, round(6 * self.px)))
         self.rodando = rotulo()
-        self.placa = rotulo(font=("Segoe UI", 10, "bold"), foreground="#245479")
-        estilo.configure("VRAM.Horizontal.TProgressbar", background="#3979cb")
-        self.memoria = ttk.Progressbar(f, style="VRAM.Horizontal.TProgressbar")
-        self.memoria.pack(fill="x", pady=(0, 8))
-        self.externos = ttk.Frame(f)
+        graficos = ttk.Frame(agora)
+        graficos.pack(fill="x", pady=(round(4 * self.px), round(10 * self.px)))
+        self.graficos = []
+        for i, (cor_linha, fundo) in enumerate((("#087d68", "#d5ebe6"), ("#3979cb", "#dbe7f7"))):
+            graficos.columnconfigure(i, weight=1, uniform="g")
+            q = ttk.Frame(graficos)
+            q.grid(row=0, column=i, sticky="ew", padx=(0, round(6 * self.px)) if i == 0 else (round(6 * self.px), 0))
+            r = ttk.Label(q, font=("Segoe UI", 10, "bold"), foreground=cor_linha)
+            r.pack(fill="x", pady=(0, round(3 * self.px)))
+            tela = tk.Canvas(q, height=round(72 * self.px), width=1, background="white", highlightthickness=1, highlightbackground="#dce5ee")
+            tela.pack(fill="x")
+            tela.bind("<Configure>", lambda _: self._desenha())
+            self.graficos.append((r, tela, cor_linha, fundo))
+        self.pontos = []
+        self.externos = ttk.Frame(agora)
         rotulos = ("Modelo / processo", "PID", "VRAM", "GPU compartilhada", "RAM residente")
         self.tabela_gpu = ttk.Treeview(self.externos, columns=rotulos, show="headings", height=2, selectmode="none")
         for chave, largura in zip(rotulos, (310, 72, 94, 155, 137)):
@@ -311,12 +444,25 @@ class Janela:
         rolagem.pack(side="right", fill="y")
         self.tabela_gpu.pack(fill="both", expand=True)
         self.titulo = rotulo(font=grande)
-        self.rodape = ttk.Label(f, justify="left", foreground="#5f6368")
-        self.rodape.pack(side="bottom", fill="x", pady=(round(8 * self.px), 0))
-        quadro = ttk.Frame(f)
+        acoes = ttk.Frame(agora)
+        acoes.pack(side="bottom", fill="x", pady=(round(8 * self.px), 0))
+        nivel = tk.Menu(self.tk, tearoff=False)
+        for n in NIVEIS:
+            nivel.add_command(label=n.capitalize(), command=lambda n=n: self._ajusta("prioridade", n))
+        estilo.configure("Acao.TMenubutton", background="#e2eaf3", padding=(round(10 * self.px), round(3 * self.px)))
+        estilo.map("Acao.TMenubutton", background=[("disabled", "#eef2f7"), ("active", "#cfdcea")], foreground=[("disabled", "#8a97a5")])
+        self.acoes = [ttk.Button(acoes, text="Passar na frente", style="Acao.TButton", command=lambda: self._ajusta("frente")),
+                      ttk.Menubutton(acoes, text="Prioridade", style="Acao.TMenubutton", menu=nivel),
+                      ttk.Button(acoes, text="Tirar da fila", style="Acao.TButton", command=self._cancela)]
+        for b in self.acoes:
+            b.pack(side="left", padx=(0, round(6 * self.px)))
+        self.feito = ttk.Label(acoes, foreground="#5f6368")
+        self.feito.pack(side="left", fill="x", expand=True, padx=(round(6 * self.px), 0))
+        quadro = ttk.Frame(agora)
         quadro.pack(fill="both", expand=True)
         colunas = (("pos", "", 40), ("nome", "Trabalho", 380), ("prioridade", "Prioridade", 90), ("comeca", "Começa em", 120), ("termina", "Termina em", 120))
-        self.lista = ttk.Treeview(quadro, columns=[c[0] for c in colunas], show="headings", height=4, selectmode="none")
+        self.lista = ttk.Treeview(quadro, columns=[c[0] for c in colunas], show="headings", height=4, selectmode="browse")
+        self.lista.bind("<<TreeviewSelect>>", lambda _: self._acoes())
         for c, nome, larg in colunas:
             self.lista.heading(c, text=nome, anchor="w")
             self.lista.column(c, width=round(larg * self.px), stretch=c == "nome")
@@ -324,11 +470,110 @@ class Janela:
         self.lista.configure(yscrollcommand=rola.set)
         rola.pack(side="right", fill="y")
         self.lista.pack(side="left", fill="both", expand=True)
-        for r in (self.alerta, self.nome, self.rodando, self.placa, self.rodape):
+        self._monta_historico(historico, ttk)
+        self._monta_otimizar(otimizar, tk, ttk)
+        for r in (self.alerta, self.nome, self.rodando):
             r.bind("<Configure>", lambda e: e.widget.configure(wraplength=e.width))
         self.nome.configure(text="Lendo a fila…")
         self.consulta = Consulta(icone, pedidos)
         self._botao()
+        self._acoes()
+
+    def _monta_historico(self, pai, ttk):
+        colunas = (("Trabalho", 200), ("Resultado", 74), ("Terminou", 88), ("Esperou", 82), ("Previsto", 70), ("Levou", 78),
+                   ("GB pedidos", 84), ("GB usados", 78), ("GPU média", 80))
+        self.passados = ttk.Treeview(pai, columns=[c for c, _ in colunas], show="headings", selectmode="none")
+        for c, larg in colunas:
+            self.passados.heading(c, text=c, anchor="w")
+            self.passados.column(c, width=round(larg * self.px), minwidth=round(50 * self.px), stretch=c == "Trabalho")
+        self.passados.tag_configure("ruim", foreground="#b3261e")
+        rola = ttk.Scrollbar(pai, command=self.passados.yview)
+        self.passados.configure(yscrollcommand=rola.set)
+        rola.pack(side="right", fill="y")
+        self.passados.pack(fill="both", expand=True)
+
+    def _monta_otimizar(self, pai, tk, ttk):
+        self.dicas = tk.Text(pai, wrap="word", relief="flat", background="white", foreground="#16283e", font=("Segoe UI", 10), cursor="arrow",
+                             padx=round(14 * self.px), pady=round(10 * self.px), state="disabled")
+        self.dicas.tag_configure("topo", foreground="#5f6368", spacing3=round(6 * self.px))
+        self.dicas.tag_configure("nome", font=("Segoe UI", 11, "bold"), spacing1=round(10 * self.px))
+        self.dicas.tag_configure("tente", foreground="#087d68", font=("Segoe UI", 10, "bold"))
+        rola = ttk.Scrollbar(pai, command=self.dicas.yview)
+        self.dicas.configure(yscrollcommand=rola.set)
+        rola.pack(side="right", fill="y")
+        self.dicas.pack(fill="both", expand=True)
+        self.dito = None
+
+    def _mudou_aba(self, _=None):
+        if hasattr(self, "consulta"):
+            self.consulta.aba = ("agora", "historico", "otimizar")[self.abas.index("current")]
+            self.consulta.ja.set()
+
+    def _mostra_historico(self, linhas):
+        atuais = self.passados.get_children()
+        sobra = [i for i in atuais if i not in linhas]
+        if sobra:
+            self.passados.delete(*sobra)
+        for pos, (id_, valores) in enumerate(linhas.items()):
+            if self.passados.exists(id_):
+                self.passados.item(id_, values=valores)
+                self.passados.move(id_, "", pos)
+            else:
+                self.passados.insert("", pos, iid=id_, values=valores, tags=("ruim",) if valores[1] in ("erro", "morto") else ())
+
+    def _mostra_otimizar(self, topo, achados):
+        if (topo, achados) == self.dito:  # não perde a rolagem à toa
+            return
+        self.dito, onde = (topo, achados), self.dicas.yview()[0]
+        self.dicas.configure(state="normal")
+        self.dicas.delete("1.0", "end")
+        self.dicas.insert("end", topo + "\n", "topo")
+        for a in achados:
+            self.dicas.insert("end", a["trabalho"] + "\n", "nome", a["texto"][0].upper() + a["texto"][1:] + ".\n", "",
+                              "→ " + a["sugestao"] + "\n", "tente")
+        if not achados:
+            self.dicas.insert("end", "Nada a otimizar por enquanto.", "nome")
+        self.dicas.configure(state="disabled")
+        self.dicas.yview_moveto(onde)
+
+    def _desenha(self):
+        agora = time.time()
+        for i, (_, tela, linha, fundo) in enumerate(self.graficos, 1):
+            larg, alt = tela.winfo_width(), tela.winfo_height()
+            tela.delete("all")
+            for t in tracos([(p[0], p[i]) for p in self.pontos], agora, larg, alt - 4):
+                t = [v + 2 if n % 2 else v for n, v in enumerate(t)]
+                tela.create_polygon(t[0], alt, *t, t[-2], alt, fill=fundo, outline="")
+                tela.create_line(*t, fill=linha, width=max(2, round(1.5 * self.px)))
+            tela.create_line(0, alt // 2, larg, alt // 2, fill="#dce5ee", dash=(2, 4))
+            tela.create_text(4, alt - 3, text="10 min atrás", anchor="sw", fill="#7b8794", font=("Segoe UI", 8))
+
+    def _escolhido(self):
+        s = self.lista.selection()
+        return int(s[0]) if s else None
+
+    def _acoes(self):
+        for b in self.acoes:
+            b.configure(state="normal" if self._escolhido() else "disabled")
+
+    def _cancela(self):
+        id_ = self._escolhido()
+        if id_ and self.pergunta("Fila da GPU", f"Tirar da fila o trabalho {self.lista.set(id_, 'nome')}?", parent=self.tk):
+            self._ajusta("cancelar", id_=id_)
+
+    def _ajusta(self, acao, nivel=None, id_=None):
+        """Mexe na fila fora da janela: o banco pode estar ocupado."""
+        id_ = id_ or self._escolhido()
+        if not id_:
+            return
+
+        def muda():
+            try:
+                texto = ajusta(id_, acao, nivel)
+            except Exception as e:
+                texto = f"Não deu: {e}"
+            self.pedidos.put(("feito", texto))
+        threading.Thread(target=muda, daemon=True).start()
 
     def abre(self):
         self.consulta.aberta = True
@@ -372,6 +617,10 @@ class Janela:
             self.consulta.ja.set()
         self._botao()
 
+    def _feito(self, texto):
+        self.feito.configure(text=texto)
+        self.consulta.ja.set()
+
     def _avisa(self, texto):
         self.alerta.configure(text=texto)
         if texto:
@@ -396,14 +645,15 @@ class Janela:
         self.barra.configure(value=(andamento(r) or 0) if r else 0)
         self.rodando.configure(text=junta("rodando", "carona") if r else junta("carona"))
         p = s["placa"]
-        memoria = "Leitura da GPU indisponível"
+        uso, memoria = "GPU: leitura indisponível", "VRAM: leitura indisponível"
         if p and p["total_mb"]:
-            livre = p["total_mb"] - p["usada_mb"]
-            memoria = f"GPU  {p['uso_pct']}%     •     VRAM  {p['usada_mb']/1024:.1f} / {p['total_mb']/1024:.1f} GB     •     {livre/1024:.1f} GB livres"
-            self.memoria.configure(value=100 * p["usada_mb"] / p["total_mb"])
-        else:
-            self.memoria.configure(value=0)
-        self.placa.configure(text=memoria)
+            uso = f"GPU trabalhando  {p['uso_pct']}%" + (f"  •  {p['temp']} °C" if p["temp"] else "") + (f"  •  {p['watts']:.0f} W" if p["watts"] else "")
+            memoria = (f"VRAM ocupada  {100 * p['usada_mb'] / p['total_mb']:.0f}%  •  {p['usada_mb'] / 1024:.1f} de {p['total_mb'] / 1024:.0f} GB"
+                       f"  •  sobra {(p['total_mb'] - p['usada_mb']) / 1024:.1f}")
+        for (rotulo, *_), texto in zip(self.graficos, (uso, memoria)):
+            rotulo.configure(text=texto)
+        self.pontos = s.get("pontos", [])
+        self._desenha()
         fora = s["fora_da_fila"]
         if fora:
             self.externos.pack(before=self.titulo, fill="x", pady=(0, 8))
@@ -425,15 +675,17 @@ class Janela:
             self.tabela_gpu.delete(*antigos)
         n = len(s["fila"])
         self.titulo.configure(text=f"Esperando: {n}" if n else "Ninguém esperando")
-        itens = self.lista.get_children()
-        for i, linha in enumerate(tabela(s)):
-            if i < len(itens):
-                self.lista.item(itens[i], values=linha)
+        novos = {str(t["id"]): linha for t, linha in zip(s["fila"], tabela(s))}  # pelo número: a escolha segue o trabalho, não a posição
+        sairam = [i for i in self.lista.get_children() if i not in novos]
+        if sairam:
+            self.lista.delete(*sairam)
+        for pos, (id_, linha) in enumerate(novos.items()):
+            if self.lista.exists(id_):
+                self.lista.item(id_, values=linha)
+                self.lista.move(id_, "", pos)
             else:
-                self.lista.insert("", "end", values=linha)
-        if len(itens) > n:
-            self.lista.delete(*itens[n:])
-        self.rodape.configure(text=junta("antes"))
+                self.lista.insert("", pos, iid=id_, values=linha)
+        self._acoes()
         if self.icone.hicon:
             for tamanho in (0, 1):  # WM_SETICON: título e barra de tarefas
                 self.icone.u.SendMessageW(int(self.tk.wm_frame(), 16), 0x80, tamanho, self.icone.hicon)
@@ -445,7 +697,8 @@ class Janela:
             except queue.Empty:
                 break
             if isinstance(p, tuple):
-                self._jogo(p[1]) if p[0] == "jogo" else self._mudou(p[1])
+                {"jogo": self._jogo, "mudou": self._mudou, "historico": self._mostra_historico, "otimizar": self._mostra_otimizar,
+                 "feito": self._feito}[p[0]](*p[1:])
             elif p == "sair":
                 self.saindo = True
             elif p == "abrir":
