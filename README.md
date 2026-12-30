@@ -101,6 +101,7 @@ Opções do `gpu run`:
 - O número indica quantos esperam. Sem espera, o traço indica inatividade, ▶ execução, ‖ modo jogo e ! possível travamento. Verde: tem trabalho rodando; cinza: nada rodando; laranja: modo jogo; vermelho: algum
   parece travado.
 - O mouse parado em cima mostra VRAM, temperatura, o que roda e quanto falta.
+- A janela tem tema claro e escuro. Ela segue o Windows; o botão Tema fixa um dos dois.
 - Um aviso do Windows aparece quando um trabalho de 10 min ou mais termina, quando um de 1 min ou mais dá erro ou é encerrado, e
   quando algum parece travado. Clicar nele abre a janela. O botão direito desliga e liga os avisos.
 - Um clique abre a janela, atualizada a cada 3 s. F5 atualiza na hora. Esc oculta a janela e mantém o ícone. Ela tem três abas:

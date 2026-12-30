@@ -361,6 +361,37 @@ class Consulta(threading.Thread):
 
 # Janela
 
+CLARO = dict(fundo="#f3f6fa", painel="#ffffff", texto="#16283e", suave="#5f6368", borda="#c3cfdb", cabecalho="#e2eaf3", ativo="#cfdcea",
+             apagado="#eef2f7", texto_apagado="#8a97a5", escolhido="#cfe3f7", trilho="#dce5ee", botao="#183955", botao_ativo="#255478",
+             botao_apagado="#56687b", verde="#087d68", verde_fundo="#d5ebe6", azul="#3979cb", azul_fundo="#dbe7f7", erro="#b3261e")
+ESCURO = dict(fundo="#141b24", painel="#1c2530", texto="#e4ebf3", suave="#9aa8b7", borda="#34424f", cabecalho="#263342", ativo="#35475a",
+              apagado="#1a222c", texto_apagado="#66758a", escolhido="#2c4a69", trilho="#2b3845", botao="#2b6596", botao_ativo="#387bb4",
+              botao_apagado="#3a4a5b", verde="#3fc7a8", verde_fundo="#1d4a44", azul="#6aa9f0", azul_fundo="#223f60", erro="#ff8a80")
+TEMAS = {"auto": "Igual ao Windows", "claro": "Claro", "escuro": "Escuro"}
+
+
+def tema(novo=None):
+    """auto, claro ou escuro. Com novo, muda antes; a escolha fica guardada na pasta estado."""
+    arq = arquivo().with_name("tema")
+    if novo:
+        arq.parent.mkdir(parents=True, exist_ok=True)
+        arq.write_text(novo, encoding="utf-8")
+    try:
+        lido = arq.read_text(encoding="utf-8").strip()
+    except OSError:
+        lido = ""
+    return lido if lido in TEMAS else "auto"
+
+
+def windows_escuro():
+    """O Windows está com os aplicativos no modo escuro?"""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
+            return not winreg.QueryValueEx(k, "AppsUseLightTheme")[0]
+    except OSError:
+        return False
+
+
 class Janela:
     def __init__(self, icone, pedidos):
         import tkinter as tk
@@ -379,22 +410,17 @@ class Janela:
         grande = normal.copy()
         grande.configure(size=round(normal.cget("size") * 1.3), weight="bold")
         self.grande = grande
-        estilo = ttk.Style(self.tk)
+        self.estilo = estilo = ttk.Style(self.tk)
         estilo.theme_use("clam")
-        estilo.configure(".", background="#f3f6fa", foreground="#16283e", font=("Segoe UI", 10))
-        estilo.configure("Treeview", background="white", fieldbackground="white", borderwidth=0,
-                         rowheight=normal.metrics("linespace") + round(16 * self.px))
-        estilo.configure("Treeview.Heading", background="#e2eaf3", padding=6, font=("Segoe UI", 9, "bold"))
-        estilo.configure("Horizontal.TProgressbar", background="#087d68", troughcolor="#dce5ee", borderwidth=0)
-        estilo.configure("TButton", background="#183955", foreground="white")
-        estilo.map("TButton", background=[("disabled", "#56687b"), ("active", "#255478")])
-        estilo.configure("Acao.TButton", background="#e2eaf3", foreground="#16283e", padding=(round(10 * self.px), round(3 * self.px)))
-        estilo.map("Acao.TButton", background=[("disabled", "#eef2f7"), ("active", "#cfdcea")], foreground=[("disabled", "#8a97a5")])
-        estilo.map("Treeview", background=[("selected", "#cfe3f7")], foreground=[("selected", "#16283e")])
+        estilo.configure(".", font=("Segoe UI", 10))
+        estilo.configure("Treeview", borderwidth=0, rowheight=normal.metrics("linespace") + round(16 * self.px))
+        estilo.configure("Treeview.Heading", padding=6, font=("Segoe UI", 9, "bold"))
+        estilo.configure("Horizontal.TProgressbar", borderwidth=0)
+        for nome in ("Acao.TButton", "Acao.TMenubutton"):
+            estilo.configure(nome, padding=(round(10 * self.px), round(3 * self.px)))
         estilo.configure("TNotebook", borderwidth=0, tabmargins=0)
-        estilo.configure("TNotebook.Tab", background="#e2eaf3", padding=(round(16 * self.px), round(6 * self.px)))
-        estilo.map("TNotebook.Tab", background=[("selected", "#f3f6fa")], foreground=[("!selected", "#5f6368")],
-                   padding=[("selected", (round(16 * self.px), round(6 * self.px)))], expand=[("selected", (0, 0, 0, 0))])
+        estilo.configure("TNotebook.Tab", padding=(round(16 * self.px), round(6 * self.px)))
+        estilo.map("TNotebook.Tab", padding=[("selected", (round(16 * self.px), round(6 * self.px)))], expand=[("selected", (0, 0, 0, 0))])
         self.tk.bind("<F5>", lambda _: self.consulta.ja.set())
         f = ttk.Frame(self.tk, padding=round(14 * self.px))
         f.pack(fill="both", expand=True)
@@ -403,11 +429,16 @@ class Janela:
             r = ttk.Label(agora, justify="left", **k)
             r.pack(fill="x", pady=(0, round(6 * self.px)))
             return r
-        self.alerta = ttk.Label(f, justify="left", foreground="#b3261e")  # só ocupa espaço quando há o que avisar
+        self.alerta = ttk.Label(f, justify="left", style="Erro.TLabel")  # só ocupa espaço quando há o que avisar
         self.topo = ttk.Frame(f)
         self.topo.pack(fill="x", pady=(0, round(6 * self.px)))
         self.botao = ttk.Button(self.topo, padding=(round(12 * self.px), round(5 * self.px)), command=lambda: self._jogo(not self.icone.jogo))
         self.botao.pack(side="right", anchor="n", padx=(round(12 * self.px), 0))
+        self.tema = tk.StringVar(self.tk, tema())
+        self.menu_tema = tk.Menu(self.tk, tearoff=False)
+        for valor, texto in TEMAS.items():
+            self.menu_tema.add_radiobutton(label=texto, value=valor, variable=self.tema, command=lambda: self._pinta(tema(self.tema.get())))
+        ttk.Menubutton(self.topo, text="Tema", style="Acao.TMenubutton", menu=self.menu_tema).pack(side="right", anchor="n", fill="y")
         self.nome = ttk.Label(self.topo, justify="left", font=grande)
         self.nome.pack(side="left", fill="x", expand=True)
         self.abas = ttk.Notebook(f)
@@ -422,16 +453,16 @@ class Janela:
         graficos = ttk.Frame(agora)
         graficos.pack(fill="x", pady=(round(4 * self.px), round(10 * self.px)))
         self.graficos = []
-        for i, (cor_linha, fundo) in enumerate((("#087d68", "#d5ebe6"), ("#3979cb", "#dbe7f7"))):
+        for i, cor_linha in enumerate(("verde", "azul")):
             graficos.columnconfigure(i, weight=1, uniform="g")
             q = ttk.Frame(graficos)
             q.grid(row=0, column=i, sticky="ew", padx=(0, round(6 * self.px)) if i == 0 else (round(6 * self.px), 0))
-            r = ttk.Label(q, font=("Segoe UI", 10, "bold"), foreground=cor_linha)
+            r = ttk.Label(q, font=("Segoe UI", 10, "bold"), style=cor_linha.capitalize() + ".TLabel")
             r.pack(fill="x", pady=(0, round(3 * self.px)))
-            tela = tk.Canvas(q, height=round(72 * self.px), width=1, background="white", highlightthickness=1, highlightbackground="#dce5ee")
+            tela = tk.Canvas(q, height=round(72 * self.px), width=1, highlightthickness=1)
             tela.pack(fill="x")
             tela.bind("<Configure>", lambda _: self._desenha())
-            self.graficos.append((r, tela, cor_linha, fundo))
+            self.graficos.append((r, tela, cor_linha))
         self.pontos = []
         self.externos = ttk.Frame(agora)
         rotulos = ("Modelo / processo", "PID", "VRAM", "GPU compartilhada", "RAM residente")
@@ -446,17 +477,15 @@ class Janela:
         self.titulo = rotulo(font=grande)
         acoes = ttk.Frame(agora)
         acoes.pack(side="bottom", fill="x", pady=(round(8 * self.px), 0))
-        nivel = tk.Menu(self.tk, tearoff=False)
+        self.menu_nivel = nivel = tk.Menu(self.tk, tearoff=False)
         for n in NIVEIS:
             nivel.add_command(label=n.capitalize(), command=lambda n=n: self._ajusta("prioridade", n))
-        estilo.configure("Acao.TMenubutton", background="#e2eaf3", padding=(round(10 * self.px), round(3 * self.px)))
-        estilo.map("Acao.TMenubutton", background=[("disabled", "#eef2f7"), ("active", "#cfdcea")], foreground=[("disabled", "#8a97a5")])
         self.acoes = [ttk.Button(acoes, text="Passar na frente", style="Acao.TButton", command=lambda: self._ajusta("frente")),
                       ttk.Menubutton(acoes, text="Prioridade", style="Acao.TMenubutton", menu=nivel),
                       ttk.Button(acoes, text="Tirar da fila", style="Acao.TButton", command=self._cancela)]
         for b in self.acoes:
             b.pack(side="left", padx=(0, round(6 * self.px)))
-        self.feito = ttk.Label(acoes, foreground="#5f6368")
+        self.feito = ttk.Label(acoes, style="Suave.TLabel")
         self.feito.pack(side="left", fill="x", expand=True, padx=(round(6 * self.px), 0))
         quadro = ttk.Frame(agora)
         quadro.pack(fill="both", expand=True)
@@ -476,8 +505,56 @@ class Janela:
             r.bind("<Configure>", lambda e: e.widget.configure(wraplength=e.width))
         self.nome.configure(text="Lendo a fila…")
         self.consulta = Consulta(icone, pedidos)
+        self.cores = None
+        self._pinta()
         self._botao()
         self._acoes()
+
+    def _pinta(self, _=None):
+        """Aplica o tema escolhido; em auto, o do Windows agora. Não faz nada se já está com ele."""
+        escolha = tema()
+        self.tema.set(escolha)
+        cores = ESCURO if escolha == "escuro" or escolha == "auto" and windows_escuro() else CLARO
+        if cores is self.cores:
+            return
+        self.cores, c, e = cores, cores, self.estilo
+        e.configure(".", background=c["fundo"], foreground=c["texto"], bordercolor=c["borda"], lightcolor=c["fundo"], darkcolor=c["fundo"],
+                    troughcolor=c["trilho"], arrowcolor=c["texto"], focuscolor=c["azul"])
+        e.configure("Treeview", background=c["painel"], fieldbackground=c["painel"], foreground=c["texto"])
+        e.map("Treeview", background=[("selected", c["escolhido"])], foreground=[("selected", c["texto"])])
+        e.configure("Treeview.Heading", background=c["cabecalho"], foreground=c["texto"])
+        e.map("Treeview.Heading", background=[("active", c["ativo"])])
+        e.configure("Horizontal.TProgressbar", background=c["verde"], lightcolor=c["verde"], darkcolor=c["verde"])
+        e.configure("TScrollbar", background=c["cabecalho"])
+        e.map("TScrollbar", background=[("disabled", c["fundo"]), ("active", c["ativo"])], arrowcolor=[("disabled", c["texto_apagado"])])
+        e.configure("TButton", background=c["botao"], foreground="white")
+        e.map("TButton", background=[("disabled", c["botao_apagado"]), ("active", c["botao_ativo"])], foreground=[("disabled", "white")])
+        for nome in ("Acao.TButton", "Acao.TMenubutton"):
+            e.configure(nome, background=c["cabecalho"], foreground=c["texto"])
+            e.map(nome, background=[("disabled", c["apagado"]), ("active", c["ativo"])],
+                  foreground=[("disabled", c["texto_apagado"])], arrowcolor=[("disabled", c["texto_apagado"])])
+        e.configure("TNotebook.Tab", background=c["cabecalho"])
+        e.map("TNotebook.Tab", background=[("selected", c["fundo"])], foreground=[("!selected", c["suave"])],
+              lightcolor=[("selected", c["fundo"]), ("", c["cabecalho"])])
+        for nome in ("verde", "azul", "erro", "suave"):
+            e.configure(nome.capitalize() + ".TLabel", foreground=c[nome])
+        self.tk.configure(background=c["fundo"])
+        for m in (self.menu_nivel, self.menu_tema):
+            m.configure(background=c["painel"], foreground=c["texto"], activebackground=c["escolhido"], activeforeground=c["texto"],
+                        selectcolor=c["texto"])
+        self.passados.tag_configure("ruim", foreground=c["erro"])
+        self.dicas.configure(background=c["painel"], foreground=c["texto"], highlightthickness=0)
+        self.dicas.tag_configure("topo", foreground=c["suave"])
+        self.dicas.tag_configure("tente", foreground=c["verde"])
+        for _, tela, _ in self.graficos:
+            tela.configure(background=c["painel"], highlightbackground=c["borda"])
+        self._desenha()
+        self._barra_de_titulo()
+
+    def _barra_de_titulo(self):
+        self.tk.update_idletasks()
+        escura = ctypes.c_int(self.cores is ESCURO)
+        ctypes.WinDLL("dwmapi").DwmSetWindowAttribute(wintypes.HWND(int(self.tk.wm_frame(), 16)), 20, ctypes.byref(escura), 4)
 
     def _monta_historico(self, pai, ttk):
         colunas = (("Trabalho", 200), ("Resultado", 74), ("Terminou", 88), ("Esperou", 82), ("Previsto", 70), ("Levou", 78),
@@ -486,18 +563,17 @@ class Janela:
         for c, larg in colunas:
             self.passados.heading(c, text=c, anchor="w")
             self.passados.column(c, width=round(larg * self.px), minwidth=round(50 * self.px), stretch=c == "Trabalho")
-        self.passados.tag_configure("ruim", foreground="#b3261e")
         rola = ttk.Scrollbar(pai, command=self.passados.yview)
         self.passados.configure(yscrollcommand=rola.set)
         rola.pack(side="right", fill="y")
         self.passados.pack(fill="both", expand=True)
 
     def _monta_otimizar(self, pai, tk, ttk):
-        self.dicas = tk.Text(pai, wrap="word", relief="flat", background="white", foreground="#16283e", font=("Segoe UI", 10), cursor="arrow",
+        self.dicas = tk.Text(pai, wrap="word", relief="flat", font=("Segoe UI", 10), cursor="arrow",
                              padx=round(14 * self.px), pady=round(10 * self.px), state="disabled")
-        self.dicas.tag_configure("topo", foreground="#5f6368", spacing3=round(6 * self.px))
+        self.dicas.tag_configure("topo", spacing3=round(6 * self.px))
         self.dicas.tag_configure("nome", font=("Segoe UI", 11, "bold"), spacing1=round(10 * self.px))
-        self.dicas.tag_configure("tente", foreground="#087d68", font=("Segoe UI", 10, "bold"))
+        self.dicas.tag_configure("tente", font=("Segoe UI", 10, "bold"))
         rola = ttk.Scrollbar(pai, command=self.dicas.yview)
         self.dicas.configure(yscrollcommand=rola.set)
         rola.pack(side="right", fill="y")
@@ -537,16 +613,18 @@ class Janela:
         self.dicas.yview_moveto(onde)
 
     def _desenha(self):
+        if not self.cores:  # ainda montando a janela
+            return
         agora = time.time()
-        for i, (_, tela, linha, fundo) in enumerate(self.graficos, 1):
+        for i, (_, tela, cor_linha) in enumerate(self.graficos, 1):
             larg, alt = tela.winfo_width(), tela.winfo_height()
             tela.delete("all")
             for t in tracos([(p[0], p[i]) for p in self.pontos], agora, larg, alt - 4):
                 t = [v + 2 if n % 2 else v for n, v in enumerate(t)]
-                tela.create_polygon(t[0], alt, *t, t[-2], alt, fill=fundo, outline="")
-                tela.create_line(*t, fill=linha, width=max(2, round(1.5 * self.px)))
-            tela.create_line(0, alt // 2, larg, alt // 2, fill="#dce5ee", dash=(2, 4))
-            tela.create_text(4, alt - 3, text="10 min atrás", anchor="sw", fill="#7b8794", font=("Segoe UI", 8))
+                tela.create_polygon(t[0], alt, *t, t[-2], alt, fill=self.cores[cor_linha + "_fundo"], outline="")
+                tela.create_line(*t, fill=self.cores[cor_linha], width=max(2, round(1.5 * self.px)))
+            tela.create_line(0, alt // 2, larg, alt // 2, fill=self.cores["borda"], dash=(2, 4))
+            tela.create_text(4, alt - 3, text="10 min atrás", anchor="sw", fill=self.cores["suave"], font=("Segoe UI", 8))
 
     def _escolhido(self):
         s = self.lista.selection()
@@ -578,7 +656,9 @@ class Janela:
     def abre(self):
         self.consulta.aberta = True
         self.consulta.ja.set()
+        self._pinta()
         self.tk.deiconify()
+        self._barra_de_titulo()
         self.tk.lift()
         self.tk.focus_force()
 
@@ -639,6 +719,7 @@ class Janela:
         def junta(*assuntos):
             return "\n".join(x for a in assuntos for x in por.get(a, []))
         r = s["rodando"]
+        self._pinta()  # o Windows pode ter trocado de tema
         self._botao()
         self._avisa("\n".join(x for x in (self.erro, junta("jogo", "travado")) if x))
         self.nome.configure(text=r["nome"] if r else "Nada rodando")

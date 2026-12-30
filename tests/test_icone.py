@@ -212,6 +212,23 @@ class Abas(BotaoJogo):
         j._mostra_otimizar("topo", [dict(trabalho="Voz", texto="pede muito", sugestao="use --vram 1000")])
         self.assertEqual(j.dicas.get("1.0", "end").split("\n")[:4], ["topo", "Voz", "Pede muito.", "→ use --vram 1000"])
 
+    def test_tema(self):
+        with mock.patch.object(icone, "windows_escuro", return_value=True) as escuro:
+            j = self.janela()
+            self.assertIs(j.cores, icone.ESCURO)
+            escuro.return_value = False
+            j.mostra(consulta.status())  # o Windows trocou com a janela aberta
+            self.assertIs(j.cores, icone.CLARO)
+            j.menu_tema.invoke(2)
+            self.assertEqual((j.cores is icone.ESCURO, icone.tema()), (True, "escuro"))
+            self.assertEqual(str(j.dicas.cget("background")), icone.ESCURO["painel"])
+            self.assertIs(self.janela().cores, icone.ESCURO)  # a escolha fica guardada
+        self.assertEqual(icone.CLARO.keys(), icone.ESCURO.keys())
+
+    def test_tema_guardado_com_defeito(self):
+        icone.tema("roxo")
+        self.assertEqual(icone.tema(), "auto")
+
     def test_avisos_ligam_e_desligam(self):
         self.assertTrue(icone.avisos())
         self.assertFalse(icone.avisos(False))
